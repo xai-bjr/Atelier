@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Atelier</title>
+  <meta name="description" content="A quiet workshop for language models." />
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+  </script>
+</head>
+<body>
+  <canvas id="bg"></canvas>
+
+  <div id="app">
+    <aside id="sidebar">
+      <div class="brand">
+        <span class="brand-mark"></span>
+        <span class="brand-name">Atelier</span>
+      </div>
+      <button id="new-chat" class="btn-primary">New conversation</button>
+      <nav id="conversation-list"></nav>
+      <footer class="sidebar-footer">
+        <div class="provider-status" id="provider-status">
+          <span class="dot"></span>
+          <span id="provider-label">detecting…</span>
+        </div>
+        <button id="settings-btn" class="btn-ghost">Settings</button>
+      </footer>
+    </aside>
+
+    <main id="main">
+      <header id="topbar">
+        <div id="conversation-title" contenteditable="true" spellcheck="false">Untitled</div>
+        <select id="model-select"></select>
+      </header>
+      <section id="transcript"></section>
+      <footer id="composer">
+        <div class="composer-inner">
+          <textarea id="input" placeholder="Write a message…" rows="1"></textarea>
+          <button id="send" class="btn-send" aria-label="Send">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path d="M8 13V3M8 3L3.5 7.5M8 3L12.5 7.5"
+                    stroke="currentColor" stroke-width="1.5"
+                    stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-card">
+      <h2>Settings</h2>
+      <label>
+        Groq API Key
+        <input id="groq-key" type="password" placeholder="gsk_…" autocomplete="off" />
+      </label>
+      <label>
+        Ollama host
+        <input id="ollama-host" type="text" placeholder="http://localhost:11434" />
+      </label>
+      <label>
+        System prompt
+        <textarea id="system-prompt" rows="3"></textarea>
+      </label>
+      <div class="modal-actions">
+        <button id="settings-cancel" class="btn-ghost">Cancel</button>
+        <button id="settings-save" class="btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
