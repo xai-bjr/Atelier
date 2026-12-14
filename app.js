@@ -4,12 +4,16 @@
  * browser and data is stored only in localStorage or sent directly to a provider.
  */
 let backgroundModule = null;
+let backgroundEnabled = true;
+let backgroundPaused = false;
 
 // Load decorative rendering separately so chat remains usable if the CDN is offline.
 async function loadBackgroundModule() {
   if (backgroundModule) return backgroundModule;
   try {
     backgroundModule = await import('./three-bg.js');
+    backgroundModule.setEnabled(backgroundEnabled);
+    if (backgroundPaused) backgroundModule.pause();
   } catch (error) {
     console.warn('Atelier background unavailable:', error);
   }
@@ -22,14 +26,17 @@ async function initBackground() {
 }
 
 function pause() {
+  backgroundPaused = true;
   backgroundModule?.pause();
 }
 
 function resume() {
+  backgroundPaused = false;
   backgroundModule?.resume();
 }
 
 function setEnabled(value) {
+  backgroundEnabled = Boolean(value);
   backgroundModule?.setEnabled(value);
 }
 
@@ -74,6 +81,7 @@ const state = {
   models: [],
   selectedModel: localStorage.getItem('atelier.selectedModel') || '',
   providerStatus: 'detecting',
+  groqError: '',
   streaming: false,
   abortController: null,
   prompts: [...DEFAULT_PROMPTS],
@@ -137,6 +145,7 @@ function saveScrollPosition() {
  */
 async function detectProviders() {
   state.models = [];
+  state.groqError = '';
   setProviderStatus('detecting', 'Detecting provider…');
   try {
     const response = await fetch(state.config.ollamaHost.replace(/\/$/, '') + '/api/tags', { signal: AbortSignal.timeout(2200) });
@@ -157,21 +166,61 @@ async function detectProviders() {
   }
 
   if (state.config.groqApiKey) {
-    const groqModels = [
-      { provider: 'groq', id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B', size: '' },
-      { provider: 'groq', id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B', size: '' },
-      { provider: 'groq', id: 'openai/gpt-oss-20b', label: 'GPT OSS 20B', size: '' },
-    ];
-    state.models.push(...groqModels);
+    try {
+      const response = await fetch('https://api.groq.com/openai/v1/models', {
+        headers: { Authorization: 'Bearer ' + state.config.groqApiKey },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!response.ok) {
+        state.groqError = await providerErrorMessage(response, 'Groq');
+      } else {
+        const data = await response.json();
+        const groqModels = (data.data || [])
+          .filter((model) => model.id)
+          .map((model) => ({
+            provider: 'groq',
+            id: model.id,
+            label: model.id,
+            size: model.context_window ? formatTokens(model.context_window) + ' context' : '',
+          }));
+        state.models.push(...groqModels);
+        if (!groqModels.length) state.groqError = 'Groq returned no available models.';
+      }
+    } catch (error) {
+      state.groqError = error.name === 'TimeoutError'
+        ? 'Groq connection timed out. Check your connection and key.'
+        : 'Could not reach Groq. Check your internet connection and try again.';
+    }
   }
 
   if (state.models.length) {
-    setProviderStatus('online', state.models.some((model) => model.provider === 'ollama') ? 'Ollama · ' + state.models.filter((model) => model.provider === 'ollama').length + ' model(s)' : 'Groq · ' + state.models.length + ' model(s)');
+    const providers = [];
+    const ollamaCount = state.models.filter((model) => model.provider === 'ollama').length;
+    const groqCount = state.models.filter((model) => model.provider === 'groq').length;
+    if (ollamaCount) providers.push('Ollama · ' + ollamaCount + ' model(s)');
+    if (groqCount) providers.push('Groq · ' + groqCount + ' model(s)');
+    setProviderStatus('online', providers.join(' / '));
   } else {
-    setProviderStatus('error', 'No provider available');
+    setProviderStatus('error', state.groqError || 'No provider available');
   }
   populateModels();
   renderModelManager();
+}
+
+// Read the provider's error response without ever echoing request headers.
+async function providerErrorMessage(response, provider) {
+  let detail = '';
+  try {
+    const body = await response.text();
+    const payload = JSON.parse(body);
+    detail = payload.error?.message || payload.message || '';
+  } catch (error) {
+    detail = '';
+  }
+  if (response.status === 401 || response.status === 403) {
+    return provider + ' rejected this API key. Check that it is complete, active, and has model access.';
+  }
+  return provider + ' returned ' + response.status + (detail ? ': ' + detail : '.');
 }
 
 function setProviderStatus(type, text) {
@@ -185,9 +234,10 @@ async function testProviderConnection(provider) {
   if (provider === 'ollama') {
     try {
       const response = await fetch(state.config.ollamaHost.replace(/\/$/, '') + '/api/tags', { signal: AbortSignal.timeout(2200) });
-      toast(response.ok ? 'Ollama connection passed' : 'Ollama returned ' + response.status, response.ok ? 'success' : 'error');
+      if (!response.ok) throw new Error(await providerErrorMessage(response, 'Ollama'));
+      toast('Ollama connection passed', 'success');
     } catch (error) {
-      toast('Ollama connection failed', 'error');
+      toast(error.message || 'Ollama connection failed', 'error');
     }
     return;
   }
@@ -196,10 +246,12 @@ async function testProviderConnection(provider) {
     return;
   }
   try {
-    const response = await fetch('https://api.groq.com/openai/v1/models', { headers: { Authorization: 'Bearer ' + state.config.groqApiKey }, signal: AbortSignal.timeout(2200) });
-    toast(response.ok ? 'Groq connection passed' : 'Groq returned ' + response.status, response.ok ? 'success' : 'error');
+    const response = await fetch('https://api.groq.com/openai/v1/models', { headers: { Authorization: 'Bearer ' + state.config.groqApiKey }, signal: AbortSignal.timeout(6000) });
+    if (!response.ok) throw new Error(await providerErrorMessage(response, 'Groq'));
+    const payload = await response.json();
+    toast('Groq connection passed · ' + (payload.data || []).length + ' model(s)', 'success');
   } catch (error) {
-    toast('Groq connection failed', 'error');
+    toast(error.message || 'Groq connection failed', 'error');
   }
 }
 
@@ -378,65 +430,143 @@ function highlightCode(code, language) {
   return escaped;
 }
 
-function renderTable(tableText) {
-  const rows = tableText.trim().split('\n').filter(Boolean);
-  if (rows.length < 2) return tableText;
-  const parseRow = (row) => row.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim());
-  const header = parseRow(rows[0]);
-  const body = rows.slice(2).map(parseRow);
-  let html = '<table><thead><tr>' + header.map((cell) => '<th>' + inlineMarkdown(escapeHTML(cell)) + '</th>').join('') + '</tr></thead><tbody>';
-  for (const row of body) html += '<tr>' + row.map((cell) => '<td>' + inlineMarkdown(escapeHTML(cell)) + '</td>').join('') + '</tr>';
+function splitTableRow(row) {
+  return row.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim());
+}
+
+function isTableDivider(row) {
+  return /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(row);
+}
+
+function renderTableRows(rows) {
+  const cells = rows.map(splitTableRow);
+  const header = cells[0];
+  const body = cells.slice(2);
+  let html = '<table><thead><tr>';
+  for (const cell of header) html += '<th>' + renderInline(cell) + '</th>';
+  html += '</tr></thead><tbody>';
+  for (const row of body) {
+    html += '<tr>';
+    for (let index = 0; index < header.length; index++) html += '<td>' + renderInline(row[index] || '') + '</td>';
+    html += '</tr>';
+  }
   return html + '</tbody></table>';
 }
 
-function inlineMarkdown(value) {
-  let output = value;
+function renderInline(value) {
+  let output = escapeHTML(value);
   output = output.replace(/`([^`]+)`/g, '<code>$1</code>');
   output = output.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   output = output.replace(/~~([^~]+)~~/g, '<del>$1</del>');
   output = output.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  output = output.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  output = output.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, label, href) => {
+    let url;
+    try {
+      url = new URL(href, location.href);
+    } catch (error) {
+      return label;
+    }
+    if (!['http:', 'https:', 'mailto:'].includes(url.protocol)) return label;
+    return '<a href="' + escapeHTML(href) + '" target="_blank" rel="noopener noreferrer">' + label + '</a>';
+  });
   return output;
+}
+
+function renderCodeBlock(language, code) {
+  const safeLanguage = escapeHTML(language || 'text');
+  const highlighted = highlightCode(code, (language || 'text').toLowerCase());
+  return '<div class="code-block"><div class="code-header"><span class="code-language">' + safeLanguage + '</span><button class="copy-code" data-code="' + encodeURIComponent(code) + '">Copy</button></div><pre><code>' + highlighted + '</code></pre></div>';
 }
 
 function renderMarkdown(text) {
   if (!text) return '';
-  const blocks = [];
-  let source = String(text).replace(/```([\w-]*)\n?([\s\S]*?)```/g, (_, language, code) => {
-    const id = blocks.length;
-    blocks.push({ type: 'code', language: (language || 'text').toLowerCase(), code: code.replace(/\n$/, '') });
-    return '\u0000BLOCK' + id + '\u0000';
-  });
-  source = escapeHTML(source);
-  const tableRegex = /(^\|.+\|\n\|[-| :]+\|\n(?:\|.+\|\n?)+)/gm;
-  source = source.replace(tableRegex, (match) => '<TABLE' + blocks.length + '>');
-  blocks.push({ type: 'table-placeholder' });
-  // Tables are restored from the original source in a second pass.
-  const originalWithTables = String(text).replace(/```([\w-]*)\n?([\s\S]*?)```/g, (match) => match);
-  void originalWithTables;
-  source = inlineMarkdown(source);
-  source = source.replace(/^### (.+)$/gm, '<h3>$1</h3>');
-  source = source.replace(/^## (.+)$/gm, '<h2>$1</h2>');
-  source = source.replace(/^# (.+)$/gm, '<h1>$1</h1>');
-  source = source.replace(/^> (.+)$/gm, '<blockquote>$1</blockquote>');
-  source = source.replace(/^\s*- \[([ xX])\] (.+)$/gm, (_, checked, item) => '<li><input type="checkbox" ' + (checked.toLowerCase() === 'x' ? 'checked ' : '') + 'disabled> ' + item + '</li>');
-  source = source.replace(/^[-*+] (.+)$/gm, '<li>$1</li>');
-  source = source.replace(/^\d+\. (.+)$/gm, '<li>$1</li>');
-  source = source.replace(/(<li>.*<\/li>\n?)+/g, (match) => '<ul>' + match + '</ul>');
-  source = source.replace(/\n\n+/g, '</p><p>');
-  source = source.replace(/\n/g, '<br>');
-  source = '<p>' + source + '</p>';
-  source = source.replace(/<p><(h1|h2|h3|blockquote|ul|table)/g, '<$1');
-  source = source.replace(/<\/(h1|h2|h3|blockquote|ul|table)<\/p>/g, '</$1>');
-  source = source.replace(/\u0000BLOCK(\d+)\u0000/g, (_, id) => {
-    const block = blocks[Number(id)];
-    const highlighted = highlightCode(block.code, block.language);
-    return '<div class="code-block"><div class="code-header"><span class="code-language">' + escapeHTML(block.language) + '</span><button class="copy-code" data-code="' + encodeURIComponent(block.code) + '">Copy</button></div><pre><code>' + highlighted + '</code></pre></div>';
-  });
-  // Table support: identify pipe-separated header, separator, and body rows.
-  const tableMatch = source.match(/\|.*\|<br>\|[-| :]+\|(?:<br>\|.*\|)+/g);
-  if (tableMatch) for (const match of tableMatch) source = source.replace(match, renderTable(match.replace(/<br>/g, '\n')));
-  return source.replace(/<p><\/p>/g, '').replace(/<p>(<(?:h1|h2|h3|blockquote|div|ul|table))/g, '$1').replace(/(<\/(?:h1|h2|h3|blockquote|div|ul|table)>)<\/p>/g, '$1');
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+  const output = [];
+  let paragraph = [];
+  let index = 0;
+
+  const flushParagraph = () => {
+    if (paragraph.length) output.push('<p>' + paragraph.map(renderInline).join('<br>') + '</p>');
+    paragraph = [];
+  };
+
+  while (index < lines.length) {
+    const line = lines[index];
+    const fence = line.match(/^\s*```([\w-]*)\s*$/);
+    if (fence) {
+      flushParagraph();
+      const codeLines = [];
+      index++;
+      while (index < lines.length && !/^\s*```\s*$/.test(lines[index])) codeLines.push(lines[index++]);
+      if (index < lines.length) index++;
+      output.push(renderCodeBlock(fence[1], codeLines.join('\n')));
+      continue;
+    }
+
+    if (line.trim() === '') {
+      flushParagraph();
+      index++;
+      continue;
+    }
+
+    if (line.includes('|') && index + 1 < lines.length && isTableDivider(lines[index + 1])) {
+      flushParagraph();
+      const tableRows = [line, lines[index + 1]];
+      index += 2;
+      while (index < lines.length && lines[index].includes('|') && lines[index].trim()) tableRows.push(lines[index++]);
+      output.push(renderTableRows(tableRows));
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    if (heading) {
+      flushParagraph();
+      const level = heading[1].length;
+      output.push('<h' + level + '>' + renderInline(heading[2]) + '</h' + level + '>');
+      index++;
+      continue;
+    }
+
+    const quote = line.match(/^\s*>\s?(.*)$/);
+    if (quote) {
+      flushParagraph();
+      const quoteLines = [];
+      while (index < lines.length) {
+        const match = lines[index].match(/^\s*>\s?(.*)$/);
+        if (!match) break;
+        quoteLines.push(renderInline(match[1]));
+        index++;
+      }
+      output.push('<blockquote>' + quoteLines.join('<br>') + '</blockquote>');
+      continue;
+    }
+
+    const listMatch = line.match(/^\s*(?:[-*+]|\d+\.)\s+(.*)$/);
+    if (listMatch) {
+      flushParagraph();
+      const items = [];
+      const ordered = /^\s*\d+\./.test(line);
+      while (index < lines.length) {
+        const itemMatch = lines[index].match(/^\s*(?:[-*+]|\d+\.)\s+(.*)$/);
+        if (!itemMatch) break;
+        const task = itemMatch[1].match(/^\[([ xX])\]\s+(.*)$/);
+        const item = task
+          ? '<input type="checkbox" disabled ' + (task[1].toLowerCase() === 'x' ? 'checked' : '') + '> ' + renderInline(task[2])
+          : renderInline(itemMatch[1]);
+        items.push('<li>' + item + '</li>');
+        index++;
+      }
+      const tag = ordered ? 'ol' : 'ul';
+      output.push('<' + tag + '>' + items.join('') + '</' + tag + '>');
+      continue;
+    }
+
+    paragraph.push(line);
+    index++;
+  }
+
+  flushParagraph();
+  return output.join('');
 }
 
 function wireCodeCopyButtons(container) {
@@ -702,7 +832,8 @@ async function saveSettings() {
   setEnabled(state.config.background);
   if (state.config.background) resume(); else pause();
   await detectProviders();
-  toast('Settings saved', 'success');
+  if (state.groqError) toast(state.groqError, 'error');
+  else toast('Settings saved', 'success');
 }
 
 // ═══ THEMES ═══
@@ -741,6 +872,7 @@ function renderModelManager() {
   }
   if (!groqList.children.length) groqList.innerHTML = '<div class="no-results">No Groq models loaded</div>';
   if (!ollamaList.children.length) ollamaList.innerHTML = '<div class="no-results">No Ollama models found</div>';
+  if (state.groqError) groqList.insertAdjacentHTML('beforeend', '<div class="provider-error" role="status">' + escapeHTML(state.groqError) + '</div>');
 }
 
 // ═══ PROMPTS ═══
@@ -932,7 +1064,7 @@ function handleKeyboard(event) {
   if (modifier && event.key === ',') { event.preventDefault(); openSettings(); return; }
   if (modifier && event.key === '/') { event.preventDefault(); openHelp(); return; }
   if (modifier && event.key.toLowerCase() === 'e') { event.preventDefault(); exportMarkdown(); return; }
-  if (modifier && event.shiftKey && event.key.toLowerCase() === 'l') { event.preventEvent?.(); document.body.classList.toggle('zen-mode'); toast(document.body.classList.contains('zen-mode') ? 'Zen mode on' : 'Zen mode off'); return; }
+  if (modifier && event.shiftKey && event.key.toLowerCase() === 'l') { event.preventDefault(); document.body.classList.toggle('zen-mode'); toast(document.body.classList.contains('zen-mode') ? 'Zen mode on' : 'Zen mode off'); return; }
   if (!modifier && event.key === '?' && !['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) { event.preventDefault(); $('#shortcuts-modal').classList.remove('hidden'); return; }
   if (event.key === 'Escape') closeAllModals();
 }
@@ -964,6 +1096,12 @@ function formatBytes(bytes) {
   let unit = 0;
   while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
   return value.toFixed(unit ? 1 : 0) + ' ' + units[unit];
+}
+
+// Keep provider context windows readable beside model names.
+function formatTokens(tokens) {
+  if (tokens < 1000) return tokens + ' tokens';
+  return (tokens / 1000).toFixed(tokens >= 10000 ? 0 : 1) + 'k';
 }
 
 function relativeTime(timestamp) {
@@ -1025,6 +1163,7 @@ async function boot() {
   restoreState();
   applyTheme();
   applyFontSize();
+  $('#file-origin-warning').classList.toggle('hidden', location.protocol !== 'file:');
   setEnabled(state.config.background);
   initBackground();
   if (!state.conversations.length) newConversation();

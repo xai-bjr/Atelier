@@ -72,6 +72,8 @@ Keep the Ollama host set to `http://localhost:11434` unless it runs on another a
 
 Create a Groq API key, open Settings, and paste the `gsk_…` key into the Groq field. It is stored only in localStorage.
 
+After saving, Atelier checks the key against Groq and loads the models available to that account. If it is rejected, confirm the full key was copied without spaces, that it is still active, and that your network can reach `api.groq.com`. Use **Models → Test connection** to check it again. Never share a live key in an issue or support message.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |

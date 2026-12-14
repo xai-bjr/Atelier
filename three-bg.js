@@ -21,6 +21,8 @@ let mouseX = 0;
 let mouseY = 0;
 let paused = false;
 let enabled = true;
+let animationFrame = 0;
+let initialized = false;
 
 // Create the 800-point dust field. Vertex colors distinguish warm and cool particles.
 function createDust() {
@@ -96,6 +98,7 @@ function createVignette() {
 
 // Initialize WebGL and attach resize and pointer listeners once.
 export function initBackground() {
+  if (initialized) return;
   const canvas = document.getElementById('bg');
   if (!canvas) return;
   try {
@@ -105,6 +108,7 @@ export function initBackground() {
     console.warn('Atelier background unavailable:', error);
     return;
   }
+  initialized = true;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -146,8 +150,9 @@ function handleResize() {
 
 // Advance every decorative layer while respecting pause and reduced motion settings.
 function animate() {
-  requestAnimationFrame(animate);
+  animationFrame = 0;
   if (paused || !enabled || !renderer) return;
+  animationFrame = requestAnimationFrame(animate);
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const time = clock ? clock.getElapsedTime() : 0;
   if (dust) {
@@ -172,16 +177,29 @@ function animate() {
 }
 
 // Pause frame rendering while preserving WebGL resources.
-export function pause() { paused = true; }
+export function pause() {
+  paused = true;
+  if (animationFrame) cancelAnimationFrame(animationFrame);
+  animationFrame = 0;
+}
 
 // Resume frame rendering after a settings change or tab return.
-export function resume() { paused = false; }
+export function resume() {
+  paused = false;
+  if (enabled && renderer && !animationFrame) animationFrame = requestAnimationFrame(animate);
+}
 
 // Disable or enable the canvas independently of the animation clock.
 export function setEnabled(value) {
   enabled = Boolean(value);
   const canvas = document.getElementById('bg');
   if (canvas) canvas.style.display = enabled ? '' : 'none';
+  if (!enabled && animationFrame) {
+    cancelAnimationFrame(animationFrame);
+    animationFrame = 0;
+  } else if (enabled && !paused && renderer && !animationFrame) {
+    animationFrame = requestAnimationFrame(animate);
+  }
 }
 
 // Resource-preserving helper space for scene lifecycle operations.
