@@ -1,78 +1,400 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0e0e10">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="A quiet, local-first chat workshop for Groq and Ollama.">
   <title>Atelier</title>
-  <meta name="description" content="A quiet workshop for language models." />
-  <link rel="stylesheet" href="./styles.css" />
+  <meta name="application-name" content="Atelier">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2317171a'/%3E%3Ccircle cx='32' cy='32' r='16' fill='%23c9a876'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%2317171a'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
   <script type="importmap">
     { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
   </script>
 </head>
 <body>
-  <canvas id="bg"></canvas>
+  <!-- Decorative WebGL canvas. It is intentionally outside the application shell. -->
+  <canvas id="bg" aria-hidden="true"></canvas>
 
-  <div id="app">
-    <aside id="sidebar">
-      <div class="brand">
-        <span class="brand-mark"></span>
-        <span class="brand-name">Atelier</span>
+  <div id="app" class="app-shell">
+    <aside id="sidebar" class="sidebar" aria-label="Conversation sidebar">
+      <header class="brand-row">
+        <div class="brand"><span class="brand-mark"></span><span class="brand-name">Atelier</span></div>
+        <button id="sidebar-close" class="icon-button mobile-only" aria-label="Close sidebar">×</button>
+      </header>
+
+      <button id="new-chat" class="btn-primary new-chat-button">
+        <span>New conversation</span><kbd>⌘K</kbd>
+      </button>
+
+      <div class="search-row">
+        <label class="search-box" for="conversation-search">
+          <span aria-hidden="true">⌕</span>
+          <input id="conversation-search" type="search" placeholder="Search conversations" autocomplete="off">
+        </label>
+        <select id="conversation-sort" class="sort-select" aria-label="Sort conversations">
+          <option value="date">Date</option>
+          <option value="title">Title</option>
+        </select>
       </div>
-      <button id="new-chat" class="btn-primary">New conversation</button>
-      <nav id="conversation-list"></nav>
+
+      <nav id="conversation-list" class="conversation-list" aria-label="Conversations"></nav>
+
+      <div class="sidebar-token-count" id="sidebar-token-count">0 tokens</div>
+
       <footer class="sidebar-footer">
         <div class="provider-status" id="provider-status">
           <span class="dot"></span>
-          <span id="provider-label">detecting…</span>
+          <span id="provider-label">Detecting provider…</span>
         </div>
-        <button id="settings-btn" class="btn-ghost">Settings</button>
+        <button class="nav-button" data-open-view="models"><span>Models</span><span class="nav-count" id="model-count">0</span></button>
+        <button class="nav-button" data-open-view="prompts"><span>Prompt library</span></button>
+        <button class="nav-button" data-open-view="settings"><span>Settings</span><kbd>⌘,</kbd></button>
+        <button class="nav-button" data-open-view="help"><span>Help</span><kbd>⌘/</kbd></button>
+        <button class="nav-button" data-open-view="about"><span>About</span></button>
       </footer>
     </aside>
 
-    <main id="main">
-      <header id="topbar">
-        <div id="conversation-title" contenteditable="true" spellcheck="false">Untitled</div>
-        <select id="model-select"></select>
-      </header>
-      <section id="transcript"></section>
-      <footer id="composer">
-        <div class="composer-inner">
-          <textarea id="input" placeholder="Write a message…" rows="1"></textarea>
-          <button id="send" class="btn-send" aria-label="Send">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M8 13V3M8 3L3.5 7.5M8 3L12.5 7.5"
-                    stroke="currentColor" stroke-width="1.5"
-                    stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </button>
+    <main id="main" class="main">
+      <header id="topbar" class="topbar">
+        <div class="topbar-left">
+          <button id="sidebar-toggle" class="icon-button mobile-only" aria-label="Open sidebar">☰</button>
+          <div id="conversation-title" class="conversation-title" contenteditable="true" role="textbox" spellcheck="false">Untitled</div>
         </div>
-      </footer>
+        <div class="topbar-actions">
+          <select id="model-select" class="model-select" aria-label="Selected model"></select>
+          <div class="menu-wrap">
+            <button id="actions-menu-btn" class="icon-button" aria-label="Conversation actions">•••</button>
+            <div id="actions-menu" class="actions-menu hidden">
+              <button data-action="export-md">Export Markdown</button>
+              <button data-action="export-json">Export JSON</button>
+              <button data-action="import-json">Import JSON</button>
+              <button data-action="delete">Delete conversation</button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <section id="chat-view" class="view active" data-view="chat" aria-label="Chat">
+        <div id="transcript" class="transcript" aria-live="polite"></div>
+        <div id="drag-overlay" class="drag-overlay hidden"><span>Drop text file to append</span></div>
+        <footer id="composer" class="composer">
+          <div class="composer-inner">
+            <textarea id="input" rows="1" placeholder="Write a message…" aria-label="Message"></textarea>
+            <button id="send" class="btn-send" aria-label="Send message"><span>↑</span></button>
+          </div>
+          <div class="composer-hint"><span id="file-type-hint">Enter to send · Shift+Enter for newline</span><span id="stream-status"></span></div>
+        </footer>
+      </section>
+
+      <section id="models-view" class="view panel-view" data-view="models">
+        <div class="panel-header"><div><p class="eyebrow">Providers</p><h1>Model manager</h1></div><button class="icon-button close-view" aria-label="Close models">×</button></div>
+        <div class="panel-body">
+          <div class="provider-grid">
+            <article class="provider-card" id="groq-provider-card"><header><span class="provider-badge groq">Groq</span><button class="btn-ghost" data-test-provider="groq">Test connection</button></header><div id="groq-model-list" class="model-list"></div></article>
+            <article class="provider-card" id="ollama-provider-card"><header><span class="provider-badge ollama">Ollama</span><button class="btn-ghost" data-test-provider="ollama">Test connection</button></header><div id="ollama-model-list" class="model-list"></div></article>
+          </div>
+        </div>
+      </section>
+
+      <section id="prompts-view" class="view panel-view" data-view="prompts">
+        <div class="panel-header"><div><p class="eyebrow">Reusable instructions</p><h1>Prompt library</h1></div><button class="icon-button close-view" aria-label="Close prompts">×</button></div>
+        <div class="panel-body">
+          <div class="prompt-toolbar"><input id="prompt-search" type="search" placeholder="Search prompts"><button id="new-prompt" class="btn-primary">New prompt</button></div>
+          <div id="prompt-list" class="prompt-grid"></div>
+        </div>
+      </section>
+
+      <section id="settings-view" class="view panel-view" data-view="settings">
+        <div class="panel-header"><div><p class="eyebrow">Preferences</p><h1>Settings</h1></div><button class="icon-button close-view" aria-label="Close settings">×</button></div>
+        <div class="panel-body settings-layout">
+          <section class="settings-section"><h2>Providers</h2>
+            <label>Groq API key<input id="groq-key" type="password" placeholder="gsk_…" autocomplete="off"></label>
+            <label>Ollama host<input id="ollama-host" type="text" placeholder="http://localhost:11434"></label>
+          </section>
+          <section class="settings-section"><h2>Generation</h2>
+            <label>System prompt<textarea id="system-prompt" rows="4"></textarea></label>
+            <label>Temperature <output id="temperature-output">0.7</output><input id="temperature" type="range" min="0" max="2" step="0.1" value="0.7"></label>
+            <label>Max tokens<input id="max-tokens" type="number" min="16" max="32768" value="2048"></label>
+          </section>
+          <section class="settings-section"><h2>Appearance</h2>
+            <label>Theme<select id="theme-select"><option value="auto">Auto</option><option value="dark">Dark</option><option value="light">Light</option></select></label>
+            <label>Font size<select id="font-size-select"><option value="small">Small</option><option value="medium" selected>Medium</option><option value="large">Large</option></select></label>
+            <label class="toggle-row"><span>Animated background</span><input id="background-toggle" type="checkbox" checked></label>
+            <label class="toggle-row"><span>Soft send sound</span><input id="sound-toggle" type="checkbox"></label>
+          </section>
+          <section class="settings-section"><h2>Data</h2>
+            <div class="button-row"><button id="export-all" class="btn-ghost">Export all JSON</button><button id="import-json-settings" class="btn-ghost">Import JSON</button></div>
+          </section>
+        </div>
+        <div class="panel-footer"><button id="settings-cancel" class="btn-ghost">Cancel</button><button id="settings-save" class="btn-primary">Save settings</button></div>
+      </section>
+
+      <section id="help-view" class="view panel-view" data-view="help">
+        <div class="panel-header"><div><p class="eyebrow">Reference</p><h1>Help</h1></div><button class="icon-button close-view" aria-label="Close help">×</button></div>
+        <div class="panel-body help-layout">
+          <nav class="help-index" aria-label="Help sections"><a href="#getting-started">Getting started</a><a href="#groq-key-help">Groq key</a><a href="#ollama-setup">Ollama setup</a><a href="#keyboard-help">Keyboard shortcuts</a><a href="#privacy-help">Privacy</a></nav>
+          <article class="help-content">
+            <section id="getting-started"><h2>Getting started</h2><p>Add a Groq key or start Ollama. Atelier detects available providers when Settings are saved or the app starts.</p><p>Write in the composer, press Enter to send, and use Shift+Enter for a new line.</p></section>
+            <section id="groq-key-help"><h2>Groq key</h2><p>Create a key in your Groq account, open Settings, and paste it into the Groq API key field. The key is stored only in this browser's localStorage.</p></section>
+            <section id="ollama-setup"><h2>Ollama setup</h2><pre><code>OLLAMA_ORIGINS="*" ollama serve
+ollama pull llama3.2</code></pre><p>If opened with file://, Ollama requires the origin wildcard above. Then set the Ollama host to http://localhost:11434.</p></section>
+            <section id="keyboard-help"><h2>Keyboard shortcuts</h2><dl><dt>Enter</dt><dd>Send message</dd><dt>Shift+Enter</dt><dd>New line</dd><dt>⌘K</dt><dd>Command palette</dd><dt>⌘,</dt><dd>Settings</dd><dt>⌘/</dt><dd>Help</dd><dt>Esc</dt><dd>Close overlay</dd><dt>⌘E</dt><dd>Export conversation</dd></dl></section>
+            <section id="privacy-help"><h2>Privacy</h2><p>Conversations and settings stay in localStorage. Requests go directly to Groq or Ollama. There is no analytics, tracking, account, or relay server.</p></section>
+          </article>
+        </div>
+      </section>
+
+      <section id="about-view" class="view panel-view" data-view="about">
+        <div class="panel-header"><div><p class="eyebrow">Atelier</p><h1>About</h1></div><button class="icon-button close-view" aria-label="Close about">×</button></div>
+        <div class="panel-body about-layout"><div class="about-mark"><span></span></div><div><p class="version">Version 0.1.0</p><h2>A quiet workshop for language models</h2><p>Local-first, no-build chat for Groq and Ollama.</p><p>Released under the MIT License.</p><a class="repo-link" href="https://github.com/xai-bjr/Atelier" target="_blank" rel="noopener">View repository</a></div></div>
+      </section>
     </main>
   </div>
 
-  <div id="settings-modal" class="modal hidden">
-    <div class="modal-card">
-      <h2>Settings</h2>
-      <label>
-        Groq API Key
-        <input id="groq-key" type="password" placeholder="gsk_…" autocomplete="off" />
-      </label>
-      <label>
-        Ollama host
-        <input id="ollama-host" type="text" placeholder="http://localhost:11434" />
-      </label>
-      <label>
-        System prompt
-        <textarea id="system-prompt" rows="3"></textarea>
-      </label>
-      <div class="modal-actions">
-        <button id="settings-cancel" class="btn-ghost">Cancel</button>
-        <button id="settings-save" class="btn-primary">Save</button>
-      </div>
-    </div>
+  <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-card"><header><h2 id="settings-modal-title">Settings</h2><button class="icon-button modal-close" aria-label="Close settings">×</button></header><div class="modal-body" id="settings-modal-body"></div></div>
   </div>
 
+  <div id="shortcuts-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
+    <div class="modal-card shortcut-card"><header><h2 id="shortcuts-title">Keyboard shortcuts</h2><button class="icon-button modal-close" aria-label="Close shortcuts">×</button></header><div class="shortcut-list">
+      <div><kbd>Enter</kbd><span>Send message</span></div><div><kbd>Shift+Enter</kbd><span>New line</span></div><div><kbd>⌘K</kbd><span>Command palette</span></div><div><kbd>⌘,</kbd><span>Settings</span></div><div><kbd>⌘/</kbd><span>Help</span></div><div><kbd>Esc</kbd><span>Close modal</span></div><div><kbd>⌘E</kbd><span>Export current conversation</span></div>
+    </div></div>
+  </div>
+
+  <div id="palette-modal" class="modal hidden palette-modal" role="dialog" aria-modal="true" aria-label="Command palette">
+    <div class="palette-card"><input id="palette-input" type="text" placeholder="Search conversations, models, prompts, and views…" autocomplete="off"><div id="palette-results" class="palette-results"></div></div>
+  </div>
+
+  <div id="prompt-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Prompt editor">
+    <div class="modal-card"><header><h2 id="prompt-modal-title">Prompt</h2><button class="icon-button modal-close" aria-label="Close prompt editor">×</button></header><div class="modal-body"><label>Name<input id="prompt-name" type="text"></label><label>Prompt type<select id="prompt-type"><option value="system">System prompt</option><option value="quick">Quick prompt</option></select></label><label>Content<textarea id="prompt-content" rows="8"></textarea></label></div><footer class="modal-actions"><button id="prompt-delete" class="btn-ghost danger hidden">Delete</button><button id="prompt-save" class="btn-primary">Save prompt</button></footer></div>
+  </div>
+
+  <div id="import-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Import JSON"><div class="modal-card"><header><h2>Import JSON</h2><button class="icon-button modal-close" aria-label="Close import">×</button></header><input id="import-file" type="file" accept="application/json,.json"><footer class="modal-actions"><button class="btn-ghost modal-close">Cancel</button><button id="import-confirm" class="btn-primary">Import</button></footer></div></div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <input id="hidden-import-file" type="file" accept="application/json,.json" hidden>
+
+  <!--
+    Conversation workflow reference
+    ===============================
+    A conversation can be created, selected, renamed, searched, sorted, exported,
+    imported, regenerated, copied, or deleted entirely from browser state.
+  -->
+  <aside id="workflow-reference" class="sr-only" aria-label="Conversation workflow">
+    <h2>Conversation workflow</h2>
+    <dl>
+      <dt>New conversation</dt>
+      <dd>Creates an empty transcript and selects it immediately.</dd>
+      <dt>Rename</dt>
+      <dd>Edit the conversation title in the top bar and leave the field to save.</dd>
+      <dt>Search</dt>
+      <dd>Filter the sidebar with the search field above the conversation list.</dd>
+      <dt>Sort</dt>
+      <dd>Choose date or title in the small sort control.</dd>
+      <dt>Persist</dt>
+      <dd>Conversation data and scroll position are restored after reload.</dd>
+      <dt>Export Markdown</dt>
+      <dd>Downloads the title and every message as readable Markdown.</dd>
+      <dt>Export JSON</dt>
+      <dd>Downloads the complete conversation object for later import.</dd>
+      <dt>Import JSON</dt>
+      <dd>Creates a new local copy from an exported object.</dd>
+    </dl>
+  </aside>
+
+  <aside id="composer-reference" class="sr-only" aria-label="Composer workflow">
+    <h2>Composer workflow</h2>
+    <dl>
+      <dt>Send</dt>
+      <dd>Enter submits the current text unless Shift or composition state is active.</dd>
+      <dt>New line</dt>
+      <dd>Shift+Enter inserts a newline and keeps the composer open.</dd>
+      <dt>Drag and drop</dt>
+      <dd>A .txt, .md, .csv, .log, or .json file is read locally and appended to the composer.</dd>
+      <dt>Streaming</dt>
+      <dd>A thinking indicator appears until the first provider token arrives.</dd>
+      <dt>Retry</dt>
+      <dd>A failed response includes an inline retry action.</dd>
+    </dl>
+  </aside>
+
+  <!--
+    File-origin notice
+    -----------------
+    This notice explains the browser origin constraint without interfering with
+    requests to Groq. Ollama is a local service and needs an explicit origin
+    allowance when Atelier is opened directly through file://.
+  -->
+  <aside id="file-origin-warning" class="toast hidden" role="status">
+    <strong>Running directly from disk</strong>
+    <p>For Ollama, start it with <code>OLLAMA_ORIGINS="*" ollama serve</code>.</p>
+  </aside>
+
+  <noscript>
+    <div class="empty">
+      <h1>JavaScript is required</h1>
+      <p>Atelier is a static application and needs JavaScript enabled to manage conversations.</p>
+    </div>
+  </noscript>
+
+  <!-- Additional help reference content remains plain HTML for no-build rendering. -->
+  <template id="help-getting-started-template">
+    <article class="help-article">
+      <header>
+        <p class="eyebrow">Workshop guide</p>
+        <h2>Getting started</h2>
+      </header>
+      <p>Atelier starts with a new or recent conversation and a provider status indicator.</p>
+      <ol>
+        <li>Open Settings.</li>
+        <li>Add a Groq key, or start Ollama on the local host.</li>
+        <li>Choose a model in the top bar.</li>
+        <li>Write a message and press Enter to send.</li>
+      </ol>
+      <p>Shift+Enter inserts a newline while Enter sends a complete message.</p>
+    </article>
+  </template>
+
+  <template id="help-groq-template">
+    <article class="help-article">
+      <header>
+        <p class="eyebrow">Cloud provider</p>
+        <h2>Groq key</h2>
+      </header>
+      <p>Keys begin with <code>gsk_</code> and belong to the Groq account that created them.</p>
+      <ol>
+        <li>Create or copy a key from Groq.</li>
+        <li>Open Settings and paste it into the Groq API key field.</li>
+        <li>Save settings to discover Groq models.</li>
+      </ol>
+      <p>The key is stored in browser localStorage. It is never transmitted to any Atelier server.</p>
+    </article>
+  </template>
+
+  <template id="help-ollama-template">
+    <article class="help-article">
+      <header>
+        <p class="eyebrow">Local provider</p>
+        <h2>Ollama setup</h2>
+      </header>
+      <p>Install Ollama, then allow browser origins and pull a model.</p>
+      <pre><code>OLLAMA_ORIGINS="*" ollama serve
+ollama pull llama3.2
+ollama list</code></pre>
+      <p>Keep the default host of <code>http://localhost:11434</code> unless Ollama runs elsewhere.</p>
+      <p>Direct file access from a browser is localStorage and network origin dependent. The wildcard origin setting is required for Ollama through file://.</p>
+    </article>
+  </template>
+
+  <template id="help-shortcuts-template">
+    <article class="help-article">
+      <header>
+        <p class="eyebrow">Fast operations</p>
+        <h2>Keyboard shortcuts</h2>
+      </header>
+      <dl>
+        <dt><kbd>Enter</kbd></dt><dd>Send the current message.</dd>
+        <dt><kbd>Shift+Enter</kbd></dt><dd>Add a newline.</dd>
+        <dt><kbd>⌘K</kbd></dt><dd>Open the command palette.</dd>
+        <dt><kbd>⌘,</kbd></dt><dd>Open Settings.</dd>
+        <dt><kbd>⌘/</kbd></dt><dd>Open Help.</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Close an overlay.</dd>
+        <dt><kbd>⌘E</kbd></dt><dd>Export the active conversation as Markdown.</dd>
+        <dt><kbd>⌘⇧L</kbd></dt><dd>Toggle zen mode.</dd>
+        <dt><kbd>?</kbd></dt><dd>Open this shortcut reference outside text fields.</dd>
+      </dl>
+    </article>
+  </template>
+
+  <template id="help-privacy-template">
+    <article class="help-article">
+      <header>
+        <p class="eyebrow">Data boundary</p>
+        <h2>Privacy</h2>
+      </header>
+      <p>There is no account system, analytics service, remote database, or telemetry.</p>
+      <p>Conversations, prompts, provider settings, selected models, and scroll positions are stored in localStorage.</p>
+      <p>Message requests go directly from the browser to Groq or Ollama. Closing Atelier does not remove browser data unless you clear site storage or delete conversations.</p>
+    </article>
+  </template>
+
+  <!-- Documentation for conversation and provider behavior. -->
+  <section id=\"markup-reference\" class=\"sr-only\" aria-hidden=\"true\">
+    <h2>Atelier interface reference</h2>
+    <p>The chat view is the transcript and composer.</p>
+    <p>The models view manages providers and model temperature overrides.</p>
+    <p>The prompts view stores reusable system and quick prompts.</p>
+    <p>The settings view changes providers, generation, appearance, and data behavior.</p>
+    <p>The help view explains setup and privacy.</p>
+    <p>The about view identifies version, license, and repository.</p>
+  </section>
+
+  <!--
+    Example Markdown formats
+    ========================
+    These examples document the supported transcript features. Users do not need
+    to memorize the syntax because ordinary rendered messages are also editable.
+  -->
+  <section id="markdown-reference" class="sr-only" aria-label="Supported Markdown formats">
+    <h2>Supported Markdown</h2>
+    <p>Headings use hash markers from one through three levels.</p>
+    <p>Bold text uses double asterisks and italic text uses single asterisks.</p>
+    <p>Strikethrough text uses double tildes around the text.</p>
+    <p>Inline code uses single backticks and fenced code uses triple backticks.</p>
+    <p>Pipe-separated tables require a header row and separator row.</p>
+    <ul>
+      <li>Ordered and unordered lists are supported.</li>
+      <li>Task lists use unchecked or checked bracket markers.</li>
+      <li>Blockquotes begin with a greater-than marker.</li>
+      <li>External links retain browser link behavior.</li>
+    </ul>
+  </section>
+
+  <template id="message-template">
+    <article class="message"><div class="message-role"><span class="role-name"></span><time class="message-time"></time><div class="message-actions"><button class="copy-message" title="Copy">Copy</button><button class="edit-message" title="Edit">Edit</button><button class="regenerate-message" title="Regenerate">Retry</button><button class="delete-message" title="Delete">Delete</button></div></div><div class="content"></div></article>
+  </template>
+  <template id="conversation-template"><div class="convo-item"><span class="convo-title"></span><span class="convo-meta"></span><button class="convo-delete" aria-label="Delete conversation">×</button></div></template>
+  <template id="code-template"><div class="code-block"><div class="code-header"><span class="code-language"></span><button class="copy-code">Copy</button></div><pre><code></code></pre></div></template>
+
+  <!--
+    Distribution reference
+    ----------------------
+    The modular entry point loads styles.css, app.js, and three-bg.js separately.
+    A downloaded copy of atelier.html contains all markup, styles, and application
+    code inline and only depends on the Three.js module from unpkg.
+  -->
+  <section id="distribution-reference" class="sr-only" aria-label="Distribution reference">
+    <h2>Download and double-click</h2>
+    <p>Save atelier.html to a local file and open it directly in a browser.</p>
+    <p>Groq requests work across browser CORS and local storage.</p>
+    <p>Ollama requests require its origin wildcard for file:// access.</p>
+    <h2>Clone and serve</h2>
+    <p>Run python3 -m http.server 8080 from the repository directory.</p>
+    <p>Open http://localhost:8080 to use the modular entry point.</p>
+  </section>
+
+  <!--
+    Feature reference
+    -----------------
+    The interface includes message streaming, provider detection, conversation
+    persistence, prompt reuse, model overrides, themes, keyboard controls,
+    Markdown rendering, drag and drop, and JSON or Markdown exports.
+  -->
+  <section id="feature-reference" class="sr-only" aria-label="Feature reference">
+    <p>Dark and light themes follow explicit preferences or system appearance.</p>
+    <p>Soft send sound is disabled by default.</p>
+    <p>The WebGL background is optional and can be paused by Settings.</p>
+    <p>Zen mode hides the sidebar for a centered transcript.</p>
+    <p>Approximate token counts are based on message text length.</p>
+  </section>
+
+  <!--
+    Local-first data is never sent to an external service by this interface.
+    Provider requests contain only the selected message history.
+  -->
   <script type="module" src="./app.js"></script>
 </body>
 </html>

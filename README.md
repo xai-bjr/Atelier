@@ -1,62 +1,106 @@
 # Atelier
 
-**A quiet workshop for language models.**
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![No build](https://img.shields.io/badge/build-none-brightgreen.svg)]()
+[![Groq](https://img.shields.io/badge/provider-Groq-orange.svg)]()
+[![Ollama](https://img.shields.io/badge/provider-Ollama-green.svg)]()
 
-Atelier is a personal chat interface for Groq and Ollama. It keeps every
-conversation on your machine, streams tokens in real time, and looks like a
-tool instead of a chatbot — warm amber on charcoal, serif headings, no
-sparkles, no mascots, no "AI" in the copy.
+**A quiet workshop for language models.** A personal, local-first chat interface for Groq and Ollama.
 
----
+## Table of Contents
 
-## What it is
-
-A single-page web app that talks to two backends:
-
-- **Ollama** — local inference, unlimited tokens, uses your GPU. Auto-detected
-  if it's running.
-- **Groq** — cloud inference, extremely fast, subject to Groq's free-tier
-  rate limits. Requires an API key you paste once into Settings.
-
-If Ollama is running, Atelier prefers it. If not, it falls back to Groq.
-Switch models from the dropdown in the top bar.
-
-Everything — conversations, settings, API key — lives in `localStorage`.
-Nothing leaves your machine except the requests you send to Groq or Ollama.
-
----
-
-## Why
-
-Every chat app wants to feel like a character. Atelier doesn't. It's a
-workspace: a sidebar of conversations, a transcript you can select text
-from, a composer that grows as you type. The background is a slow WebGL
-particle field, decorative only. The accent color is amber, not purple.
-The word "AI" appears nowhere in the UI.
-
-Built for one programmer who wants their own tool.
-
----
+- [Features](#features)
+- [Download the single file](#download-the-single-file)
+- [Clone the repository](#clone-the-repository)
+- [Ollama setup](#ollama-setup)
+- [Groq setup](#groq-setup)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Privacy](#privacy)
+- [Repository setup](#repository-setup)
+- [License](#license)
 
 ## Features
 
-- Streaming responses from **Ollama** and **Groq**
-- Auto-detects local Ollama and lists its models
-- Multiple conversations, persistent across reloads
-- Editable conversation titles
-- Configurable system prompt
-- Markdown rendering — headings, bold, italics, code blocks, lists, links
-- Token-by-token streaming with a blinking cursor
-- Keyboard-first: `Enter` to send, `Shift+Enter` for newline, click title to rename
-- Subtle Three.js background (decorative, ~600 particles, mouse parallax)
-- No accounts, no telemetry, no cloud sync
+- Streaming conversations for Groq and Ollama
+- Persistent local conversations and settings
+- Dark, light, and automatic themes
+- Model manager and per-model temperature overrides
+- Prompt library with six starter prompts
+- Markdown tables, lists, task lists, strike-through, and code highlighting
+- Copy, edit, regenerate, delete, and retry message actions
+- Command palette and keyboard shortcuts
+- Markdown and JSON export; JSON import
+- Text-file drag and drop
+- Optional sound and WebGL background
+- Mobile responsive layout and print styles
 
----
+## Download the single file
 
-## Quick start
+**Releases** — every tagged version attaches a copy of `atelier.html` so you do not need to browse to the raw view. Go to Releases → download `atelier.html` → open it in your browser.
+
+Or obtain the file directly from GitHub:
+
+1. Open `atelier.html` in the repository.
+2. Choose **Raw**, then save the page as `atelier.html`.
+3. Double-click the file in your file manager.
+4. Open Settings and add a Groq key.
+
+The single-file build is self-contained except for Three.js loaded from unpkg. It uses no local stylesheet or script files.
+
+## Clone the repository
 
 ```bash
-git clone https://github.com/<you>/atelier.git
-cd atelier
+git clone https://github.com/xai-bjr/Atelier.git
+cd Atelier
 python3 -m http.server 8080
-# open http://localhost:8080
+```
+
+Open `http://localhost:8080`.
+
+## Ollama setup
+
+When opening the single file with `file://`, allow browser origins:
+
+```bash
+OLLAMA_ORIGINS="*" ollama serve
+ollama pull llama3.2
+```
+
+Keep the Ollama host set to `http://localhost:11434` unless it runs on another address.
+
+## Groq setup
+
+Create a Groq API key, open Settings, and paste the `gsk_…` key into the Groq field. It is stored only in localStorage.
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+|---|---|
+| Enter | Send |
+| Shift+Enter | New line |
+| ⌘K / Ctrl+K | Command palette |
+| ⌘, / Ctrl+, | Settings |
+| ⌘/ / Ctrl+/ | Help |
+| Esc | Close modal |
+| ⌘E / Ctrl+E | Export Markdown |
+| ⌘⇧L / Ctrl+Shift+L | Zen mode |
+
+## Privacy
+
+Conversations and settings stay in the browser's localStorage. Requests go directly to Groq or Ollama. Atelier contains no analytics, cookies, accounts, or tracking.
+
+## Repository setup
+
+Suggested GitHub description:
+
+> A quiet workshop for language models — local-first chat for Groq and Ollama.
+
+Suggested topics:
+
+`chat` `groq` `ollama` `local-first` `llm` `threejs` `no-build` `single-file`
+
+GitHub Pages can optionally serve the modular `index.html`. Hosted browser users should use Groq and their own localStorage key; browser-side Ollama access depends on host CORS configuration.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

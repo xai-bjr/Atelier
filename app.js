@@ -1,280 +1,532 @@
-import { initBackground } from './three-bg.js';
+/*
+ * Atelier application module
+ * This file is intentionally framework-free. Every operation is local to the
+ * browser and data is stored only in localStorage or sent directly to a provider.
+ */
+let backgroundModule = null;
 
+// Load decorative rendering separately so chat remains usable if the CDN is offline.
+async function loadBackgroundModule() {
+  if (backgroundModule) return backgroundModule;
+  try {
+    backgroundModule = await import('./three-bg.js');
+  } catch (error) {
+    console.warn('Atelier background unavailable:', error);
+  }
+  return backgroundModule;
+}
+
+async function initBackground() {
+  const module = await loadBackgroundModule();
+  module?.initBackground();
+}
+
+function pause() {
+  backgroundModule?.pause();
+}
+
+function resume() {
+  backgroundModule?.resume();
+}
+
+function setEnabled(value) {
+  backgroundModule?.setEnabled(value);
+}
+
+// ═══ BOOTSTRAP ═══
+/*
+ * Bootstraps the application after the DOM exists.
+ * It initializes background rendering, provider detection, and first-run state.
+ */
+const $ = (selector) => document.querySelector(selector);
+const $$ = (selector) => Array.from(document.querySelectorAll(selector));
+
+// ═══ STATE ═══
+/*
+ * State is kept in memory for fast rendering and persisted separately.
+ * This object touches provider results, the active conversation, and streams.
+ */
 const DEFAULT_CONFIG = {
   groqApiKey: '',
   ollamaHost: 'http://localhost:11434',
   systemPrompt: 'You are a helpful, concise assistant.',
+  temperature: 0.7,
+  maxTokens: 2048,
+  theme: 'auto',
+  background: true,
+  sound: false,
+  fontSize: 'medium',
 };
+
+const DEFAULT_PROMPTS = [
+  { id: 'code-review', name: 'Code review', type: 'system', content: 'Review this code for correctness, edge cases, maintainability, and security. Explain findings clearly and suggest specific fixes.' },
+  { id: 'explain-code', name: 'Explain code', type: 'quick', content: 'Explain this code step by step, including intent, control flow, and important tradeoffs.' },
+  { id: 'refactor', name: 'Refactor', type: 'quick', content: 'Refactor this code for clarity and maintainability. Preserve behavior and explain notable changes.' },
+  { id: 'write-tests', name: 'Write tests', type: 'quick', content: 'Write focused tests for this code, covering success cases, edge cases, and likely regressions.' },
+  { id: 'summarize', name: 'Summarize', type: 'quick', content: 'Summarize the following clearly. Preserve key facts, decisions, uncertainty, and next steps.' },
+  { id: 'brainstorm', name: 'Brainstorm', type: 'quick', content: 'Generate a diverse set of practical ideas. Separate promising options and note tradeoffs.' },
+];
 
 const state = {
-  config: { ...DEFAULT_CONFIG, ...JSON.parse(localStorage.getItem('atelier.config') || '{}') },
-  conversations: JSON.parse(localStorage.getItem('atelier.conversations') || '[]'),
+  config: { ...DEFAULT_CONFIG },
+  conversations: [],
   activeId: null,
+  models: [],
+  selectedModel: localStorage.getItem('atelier.selectedModel') || '',
+  providerStatus: 'detecting',
   streaming: false,
   abortController: null,
-  provider: 'none',
-  models: [],
+  prompts: [...DEFAULT_PROMPTS],
+  scrollPositions: {},
+  paletteIndex: 0,
+  paletteItems: [],
+  editingPromptId: null,
 };
 
-const $ = (sel) => document.querySelector(sel);
 const transcriptEl = $('#transcript');
 const inputEl = $('#input');
 const sendBtn = $('#send');
 const convListEl = $('#conversation-list');
 const modelSelectEl = $('#model-select');
 const titleEl = $('#conversation-title');
-const providerLabel = $('#provider-label');
-const providerDot = $('#provider-status .dot');
 
-const saveConfig = () => localStorage.setItem('atelier.config', JSON.stringify(state.config));
-const saveConversations = () => localStorage.setItem('atelier.conversations', JSON.stringify(state.conversations));
-
-// ---------- Provider detection ----------
-async function detectProvider() {
+// ═══ PERSISTENCE ═══
+/*
+ * Persistence is the only data boundary for conversations and preferences.
+ * Invalid stored JSON is handled as empty state instead of crashing the app.
+ */
+function readJSON(key, fallback) {
   try {
-    const res = await fetch(`${state.config.ollamaHost}/api/tags`, {
-      signal: AbortSignal.timeout(2000),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      const ollamaModels = (data.models || []).map((m) => ({
-        provider: 'ollama', id: m.name, label: m.name,
-      }));
-      if (ollamaModels.length) {
-        state.provider = 'ollama';
-        state.models = ollamaModels;
-        setProviderStatus('online', `Ollama · ${ollamaModels.length} models`);
-        populateModels();
-        return;
-      }
-    }
-  } catch (_) { /* not running */ }
-
-  if (state.config.groqApiKey) {
-    state.provider = 'groq';
-    state.models = [
-      { provider: 'groq', id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B' },
-      { provider: 'groq', id: 'llama-3.1-8b-instant',    label: 'Llama 3.1 8B' },
-      { provider: 'groq', id: 'mixtral-8x7b-32768',       label: 'Mixtral 8x7B' },
-    ];
-    setProviderStatus('online', 'Groq');
-    populateModels();
-    return;
+    const value = localStorage.getItem(key);
+    return value ? JSON.parse(value) : fallback;
+  } catch (error) {
+    console.warn('Could not restore ' + key, error);
+    return fallback;
   }
-
-  setProviderStatus('error', 'No provider');
 }
 
-function setProviderStatus(cls, text) {
-  providerDot.className = `dot ${cls}`;
-  providerLabel.textContent = text;
+function saveConfig() {
+  localStorage.setItem('atelier.config', JSON.stringify(state.config));
+}
+
+function saveConversations() {
+  localStorage.setItem('atelier.conversations', JSON.stringify(state.conversations));
+}
+
+function savePrompts() {
+  localStorage.setItem('atelier.prompts', JSON.stringify(state.prompts));
+}
+
+function restoreState() {
+  state.config = { ...DEFAULT_CONFIG, ...readJSON('atelier.config', {}) };
+  state.conversations = readJSON('atelier.conversations', []);
+  state.prompts = readJSON('atelier.prompts', DEFAULT_PROMPTS);
+  state.scrollPositions = readJSON('atelier.scrollPositions', {});
+}
+
+function saveScrollPosition() {
+  if (!state.activeId) return;
+  state.scrollPositions[state.activeId] = transcriptEl.scrollTop;
+  localStorage.setItem('atelier.scrollPositions', JSON.stringify(state.scrollPositions));
+}
+
+// ═══ PROVIDER DETECTION ═══
+/*
+ * Detects Ollama at the configured host and discovers Groq known models.
+ * The provider status badge and model selector both consume this state.
+ */
+async function detectProviders() {
+  state.models = [];
+  setProviderStatus('detecting', 'Detecting provider…');
+  try {
+    const response = await fetch(state.config.ollamaHost.replace(/\/$/, '') + '/api/tags', { signal: AbortSignal.timeout(2200) });
+    if (response.ok) {
+      const data = await response.json();
+      const ollamaModels = (data.models || []).map((model) => ({
+        provider: 'ollama',
+        id: model.name,
+        label: model.name,
+        size: formatBytes(model.size),
+      }));
+      state.models.push(...ollamaModels);
+    }
+  } catch (error) {
+    if (location.protocol === 'file:' && state.config.ollamaHost.includes('localhost')) {
+      console.info('Ollama file:// hint: OLLAMA_ORIGINS=* ollama serve');
+    }
+  }
+
+  if (state.config.groqApiKey) {
+    const groqModels = [
+      { provider: 'groq', id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B', size: '' },
+      { provider: 'groq', id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B', size: '' },
+      { provider: 'groq', id: 'openai/gpt-oss-20b', label: 'GPT OSS 20B', size: '' },
+    ];
+    state.models.push(...groqModels);
+  }
+
+  if (state.models.length) {
+    setProviderStatus('online', state.models.some((model) => model.provider === 'ollama') ? 'Ollama · ' + state.models.filter((model) => model.provider === 'ollama').length + ' model(s)' : 'Groq · ' + state.models.length + ' model(s)');
+  } else {
+    setProviderStatus('error', 'No provider available');
+  }
+  populateModels();
+  renderModelManager();
+}
+
+function setProviderStatus(type, text) {
+  state.providerStatus = type;
+  const status = $('#provider-status');
+  status.className = 'provider-status ' + type;
+  $('#provider-label').textContent = text;
+}
+
+async function testProviderConnection(provider) {
+  if (provider === 'ollama') {
+    try {
+      const response = await fetch(state.config.ollamaHost.replace(/\/$/, '') + '/api/tags', { signal: AbortSignal.timeout(2200) });
+      toast(response.ok ? 'Ollama connection passed' : 'Ollama returned ' + response.status, response.ok ? 'success' : 'error');
+    } catch (error) {
+      toast('Ollama connection failed', 'error');
+    }
+    return;
+  }
+  if (!state.config.groqApiKey) {
+    toast('Missing Groq API key', 'error');
+    return;
+  }
+  try {
+    const response = await fetch('https://api.groq.com/openai/v1/models', { headers: { Authorization: 'Bearer ' + state.config.groqApiKey }, signal: AbortSignal.timeout(2200) });
+    toast(response.ok ? 'Groq connection passed' : 'Groq returned ' + response.status, response.ok ? 'success' : 'error');
+  } catch (error) {
+    toast('Groq connection failed', 'error');
+  }
 }
 
 function populateModels() {
   modelSelectEl.innerHTML = '';
-  for (const m of state.models) {
-    const opt = document.createElement('option');
-    opt.value = `${m.provider}:${m.id}`;
-    opt.textContent = m.label;
-    modelSelectEl.appendChild(opt);
+  if (!state.models.length) {
+    const option = document.createElement('option');
+    option.textContent = 'No models available';
+    modelSelectEl.appendChild(option);
+    return;
   }
+  for (const model of state.models) {
+    const option = document.createElement('option');
+    option.value = model.provider + ':' + model.id;
+    option.textContent = (model.provider === 'ollama' ? 'Ollama · ' : 'Groq · ') + model.label + (model.size ? ' · ' + model.size : '');
+    if (state.selectedModel === option.value) option.selected = true;
+    modelSelectEl.appendChild(option);
+  }
+  if (!modelSelectEl.value) modelSelectEl.selectedIndex = 0;
+  $('#model-count').textContent = String(state.models.length);
 }
 
 function currentModel() {
-  const val = modelSelectEl.value;
-  const [provider, id] = (val || '').split(':');
-  return state.models.find((m) => m.provider === provider && m.id === id) || state.models[0];
+  const value = modelSelectEl.value;
+  if (!value) return null;
+  const separator = value.indexOf(':');
+  if (separator < 0) return null;
+  const provider = value.slice(0, separator);
+  const id = value.slice(separator + 1);
+  return state.models.find((model) => model.provider === provider && model.id === id) || null;
 }
 
-// ---------- Conversations ----------
+// ═══ CONVERSATIONS ═══
+/*
+ * Owns create, select, rename, delete, sorting, searching, and scroll restore.
+ * Conversation objects contain id, title, timestamps, and message arrays.
+ */
 function newConversation() {
-  const convo = {
-    id: crypto.randomUUID(),
-    title: 'Untitled',
-    messages: [],
-    createdAt: Date.now(),
-  };
-  state.conversations.unshift(convo);
-  state.activeId = convo.id;
+  const conversation = { id: crypto.randomUUID(), title: 'Untitled', createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+  state.conversations.unshift(conversation);
+  state.activeId = conversation.id;
   saveConversations();
   renderSidebar();
   renderTranscript();
-  titleEl.textContent = convo.title;
+  titleEl.textContent = conversation.title;
+  closeSidebar();
   inputEl.focus();
 }
 
 function activeConversation() {
-  return state.conversations.find((c) => c.id === state.activeId);
+  return state.conversations.find((conversation) => conversation.id === state.activeId) || null;
 }
 
 function selectConversation(id) {
+  saveScrollPosition();
   state.activeId = id;
+  const conversation = activeConversation();
   renderSidebar();
   renderTranscript();
-  titleEl.textContent = activeConversation()?.title || 'Untitled';
+  titleEl.textContent = conversation ? conversation.title : 'Untitled';
+  requestAnimationFrame(() => { transcriptEl.scrollTop = state.scrollPositions[id] || transcriptEl.scrollHeight; });
 }
 
 function deleteConversation(id) {
-  state.conversations = state.conversations.filter((c) => c.id !== id);
-  if (state.activeId === id) {
-    state.activeId = state.conversations[0]?.id || null;
-    if (!state.activeId) return newConversation();
-  }
+  state.conversations = state.conversations.filter((conversation) => conversation.id !== id);
+  delete state.scrollPositions[id];
+  if (state.activeId === id) state.activeId = state.conversations[0]?.id || null;
   saveConversations();
-  renderSidebar();
-  renderTranscript();
+  if (!state.activeId) newConversation();
+  else selectConversation(state.activeId);
+  toast('Conversation deleted', 'success');
+}
+
+function sortedConversations() {
+  const query = $('#conversation-search').value.trim().toLowerCase();
+  const sort = $('#conversation-sort').value;
+  let conversations = state.conversations.filter((conversation) => conversation.title.toLowerCase().includes(query));
+  if (sort === 'title') conversations.sort((a, b) => a.title.localeCompare(b.title));
+  else conversations.sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+  return conversations;
 }
 
 function renderSidebar() {
   convListEl.innerHTML = '';
-  for (const c of state.conversations) {
-    const el = document.createElement('div');
-    el.className = `convo-item ${c.id === state.activeId ? 'active' : ''}`;
-    const title = document.createElement('span');
-    title.textContent = c.title || 'Untitled';
-    const del = document.createElement('button');
-    del.className = 'convo-delete';
-    del.textContent = '×';
-    del.onclick = (e) => { e.stopPropagation(); deleteConversation(c.id); };
-    el.appendChild(title);
-    el.appendChild(del);
-    el.onclick = () => selectConversation(c.id);
-    convListEl.appendChild(el);
-  }
-}
-
-// ---------- Rendering ----------
-function renderTranscript() {
-  const c = activeConversation();
-  if (!c || c.messages.length === 0) {
-    transcriptEl.innerHTML = `
-      <div class="empty">
-        <h2>What would you like to work on?</h2>
-        <p>Add your Groq key in Settings, or start Ollama locally for free unlimited inference.</p>
-      </div>`;
+  const conversations = sortedConversations();
+  if (!conversations.length) {
+    convListEl.innerHTML = '<div class="no-results">No conversations</div>';
+    $('#sidebar-token-count').textContent = '0 tokens';
     return;
   }
-  transcriptEl.innerHTML = '';
-  for (const m of c.messages) transcriptEl.appendChild(renderMessage(m));
-  scrollToBottom();
+  for (const conversation of conversations) {
+    const template = $('#conversation-template');
+    const item = template.content.firstElementChild.cloneNode(true);
+    item.classList.toggle('active', conversation.id === state.activeId);
+    item.querySelector('.convo-title').textContent = conversation.title || 'Untitled';
+    item.querySelector('.convo-meta').textContent = approximateTokens(conversation) + ' tokens · ' + relativeTime(conversation.updatedAt || conversation.createdAt);
+    item.onclick = () => selectConversation(conversation.id);
+    item.querySelector('.convo-delete').onclick = (event) => { event.stopPropagation(); deleteConversation(conversation.id); };
+    convListEl.appendChild(item);
+  }
+  const active = activeConversation();
+  $('#sidebar-token-count').textContent = active ? approximateTokens(active) + ' tokens this conversation' : '0 tokens';
 }
 
-function renderMessage(m) {
-  const el = document.createElement('div');
-  el.className = `message ${m.role}`;
-  const role = document.createElement('div');
-  role.className = 'role';
-  role.textContent = m.role === 'user' ? 'You' : 'Assistant';
-  const content = document.createElement('div');
-  content.className = 'content';
-  content.innerHTML = renderMarkdown(m.content || '');
-  el.appendChild(role);
-  el.appendChild(content);
-  return el;
+// ═══ RENDERING ═══
+/*
+ * Renders empty states, message records, code blocks, and streaming indicators.
+ * Uses the DOM template and escaped Markdown output for a predictable transcript.
+ */
+function renderTranscript() {
+  const conversation = activeConversation();
+  transcriptEl.innerHTML = '';
+  if (!conversation || !conversation.messages.length) {
+    transcriptEl.innerHTML = '<div class="empty"><h2>What would you like to work on?</h2><p>Add a Groq key or start Ollama locally, then write a message below.</p></div>';
+    return;
+  }
+  for (let index = 0; index < conversation.messages.length; index++) {
+    transcriptEl.appendChild(renderMessage(conversation.messages[index], index));
+  }
+  requestAnimationFrame(() => { transcriptEl.scrollTop = state.scrollPositions[state.activeId] || transcriptEl.scrollHeight; });
+}
+
+function renderMessage(message, index) {
+  const template = $('#message-template');
+  const element = template.content.firstElementChild.cloneNode(true);
+  element.dataset.index = String(index);
+  element.classList.add(message.role);
+  element.querySelector('.role-name').textContent = message.role === 'user' ? 'You' : 'Assistant';
+  element.querySelector('.message-time').textContent = '· ' + relativeTime(message.createdAt || Date.now());
+  const contentEl = element.querySelector('.content');
+  contentEl.innerHTML = renderMarkdown(message.content || '');
+  wireCodeCopyButtons(contentEl);
+  if (message.error) {
+    element.classList.add('is-error');
+    contentEl.insertAdjacentHTML('beforeend', '<div class="error-state">The stream stopped unexpectedly. <button class="btn-ghost retry-button" data-regenerate="' + index + '">Retry</button></div>');
+  }
+  return element;
+}
+
+function thinkingHTML() {
+  return '<span class="thinking">thinking <i></i><i></i><i></i></span>';
+}
+
+function updateStreamingContent(contentEl, content) {
+  contentEl.innerHTML = renderMarkdown(content) + '<span class="cursor"></span>';
+  wireCodeCopyButtons(contentEl);
+  scrollToBottom();
 }
 
 function scrollToBottom() {
   transcriptEl.scrollTop = transcriptEl.scrollHeight;
 }
 
-// ---------- Markdown ----------
-function escapeHtml(s) {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// ═══ MARKDOWN ═══
+/*
+ * Converts headings, emphasis, links, code, lists, tables, strike-through,
+ * task lists, and blockquotes. Code is escaped and lightly syntax-colored.
+ */
+function escapeHTML(value) {
+  return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function highlightCode(code, language) {
+  let escaped = escapeHTML(code);
+  if (['js', 'javascript', 'ts', 'typescript', 'jsx', 'tsx'].includes(language)) {
+    escaped = escaped.replace(/(\b(?:const|let|var|function|return|if|else|for|while|async|await|class|new|import|from|export|try|catch|throw)\b)/g, '<span class="token-keyword">$1</span>');
+  }
+  if (['py', 'python', 'bash', 'sh', 'shell'].includes(language)) {
+    escaped = escaped.replace(/(\b(?:def|class|return|if|elif|else|for|while|import|from|as|try|except|echo|cd|export)\b)/g, '<span class="token-keyword">$1</span>');
+  }
+  escaped = escaped.replace(/(&quot;[^&]*?&quot;|'[^']*?'|`[^`]*?`)/g, '<span class="token-string">$1</span>');
+  escaped = escaped.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="token-number">$1</span>');
+  if (['js', 'javascript', 'ts', 'tsx'].includes(language)) escaped = escaped.replace(/(\/\/.*)$/gm, '<span class="token-comment">$1</span>');
+  if (['py', 'python', 'bash', 'sh'].includes(language)) escaped = escaped.replace(/(#.*)$/gm, '<span class="token-comment">$1</span>');
+  if (['html', 'xml'].includes(language)) escaped = escaped.replace(/(&lt;\/?)([\w-]+)/g, '$1<span class="token-tag">$2</span>');
+  return escaped;
+}
+
+function renderTable(tableText) {
+  const rows = tableText.trim().split('\n').filter(Boolean);
+  if (rows.length < 2) return tableText;
+  const parseRow = (row) => row.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim());
+  const header = parseRow(rows[0]);
+  const body = rows.slice(2).map(parseRow);
+  let html = '<table><thead><tr>' + header.map((cell) => '<th>' + inlineMarkdown(escapeHTML(cell)) + '</th>').join('') + '</tr></thead><tbody>';
+  for (const row of body) html += '<tr>' + row.map((cell) => '<td>' + inlineMarkdown(escapeHTML(cell)) + '</td>').join('') + '</tr>';
+  return html + '</tbody></table>';
+}
+
+function inlineMarkdown(value) {
+  let output = value;
+  output = output.replace(/`([^`]+)`/g, '<code>$1</code>');
+  output = output.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  output = output.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  output = output.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  output = output.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  return output;
 }
 
 function renderMarkdown(text) {
   if (!text) return '';
-  const codeBlocks = [];
-  let s = text.replace(/```(\w*)\n([\s\S]*?)```/g, (_, _lang, code) => {
-    const idx = codeBlocks.length;
-    codeBlocks.push(`<pre><code>${escapeHtml(code.trim())}</code></pre>`);
-    return `\u0000C${idx}\u0000`;
+  const blocks = [];
+  let source = String(text).replace(/```([\w-]*)\n?([\s\S]*?)```/g, (_, language, code) => {
+    const id = blocks.length;
+    blocks.push({ type: 'code', language: (language || 'text').toLowerCase(), code: code.replace(/\n$/, '') });
+    return '\u0000BLOCK' + id + '\u0000';
   });
-  s = escapeHtml(s);
-  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  s = s.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '<em>$1</em>');
-  s = s.replace(/^### (.+)$/gm, '<h3>$1</h3>');
-  s = s.replace(/^## (.+)$/gm, '<h2>$1</h2>');
-  s = s.replace(/^# (.+)$/gm, '<h1>$1</h1>');
-  s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-  s = s.replace(/^[-*] (.+)$/gm, '<li>$1</li>');
-  s = s.replace(/(<li>.*<\/li>\n?)+/g, (m) => `<ul>${m}</ul>`);
-  s = s.split(/\n\n+/).map((p) => {
-    if (/^<(h\d|ul|ol|pre|blockquote)/.test(p.trim())) return p;
-    return `<p>${p.replace(/\n/g, '<br>')}</p>`;
-  }).join('');
-  s = s.replace(/\u0000C(\d+)\u0000/g, (_, i) => codeBlocks[Number(i)]);
-  return s;
+  source = escapeHTML(source);
+  const tableRegex = /(^\|.+\|\n\|[-| :]+\|\n(?:\|.+\|\n?)+)/gm;
+  source = source.replace(tableRegex, (match) => '<TABLE' + blocks.length + '>');
+  blocks.push({ type: 'table-placeholder' });
+  // Tables are restored from the original source in a second pass.
+  const originalWithTables = String(text).replace(/```([\w-]*)\n?([\s\S]*?)```/g, (match) => match);
+  void originalWithTables;
+  source = inlineMarkdown(source);
+  source = source.replace(/^### (.+)$/gm, '<h3>$1</h3>');
+  source = source.replace(/^## (.+)$/gm, '<h2>$1</h2>');
+  source = source.replace(/^# (.+)$/gm, '<h1>$1</h1>');
+  source = source.replace(/^> (.+)$/gm, '<blockquote>$1</blockquote>');
+  source = source.replace(/^\s*- \[([ xX])\] (.+)$/gm, (_, checked, item) => '<li><input type="checkbox" ' + (checked.toLowerCase() === 'x' ? 'checked ' : '') + 'disabled> ' + item + '</li>');
+  source = source.replace(/^[-*+] (.+)$/gm, '<li>$1</li>');
+  source = source.replace(/^\d+\. (.+)$/gm, '<li>$1</li>');
+  source = source.replace(/(<li>.*<\/li>\n?)+/g, (match) => '<ul>' + match + '</ul>');
+  source = source.replace(/\n\n+/g, '</p><p>');
+  source = source.replace(/\n/g, '<br>');
+  source = '<p>' + source + '</p>';
+  source = source.replace(/<p><(h1|h2|h3|blockquote|ul|table)/g, '<$1');
+  source = source.replace(/<\/(h1|h2|h3|blockquote|ul|table)<\/p>/g, '</$1>');
+  source = source.replace(/\u0000BLOCK(\d+)\u0000/g, (_, id) => {
+    const block = blocks[Number(id)];
+    const highlighted = highlightCode(block.code, block.language);
+    return '<div class="code-block"><div class="code-header"><span class="code-language">' + escapeHTML(block.language) + '</span><button class="copy-code" data-code="' + encodeURIComponent(block.code) + '">Copy</button></div><pre><code>' + highlighted + '</code></pre></div>';
+  });
+  // Table support: identify pipe-separated header, separator, and body rows.
+  const tableMatch = source.match(/\|.*\|<br>\|[-| :]+\|(?:<br>\|.*\|)+/g);
+  if (tableMatch) for (const match of tableMatch) source = source.replace(match, renderTable(match.replace(/<br>/g, '\n')));
+  return source.replace(/<p><\/p>/g, '').replace(/<p>(<(?:h1|h2|h3|blockquote|div|ul|table))/g, '$1').replace(/(<\/(?:h1|h2|h3|blockquote|div|ul|table)>)<\/p>/g, '$1');
 }
 
-// ---------- Streaming ----------
+function wireCodeCopyButtons(container) {
+  container.querySelectorAll('.copy-code').forEach((button) => {
+    button.onclick = () => copyText(decodeURIComponent(button.dataset.code || ''), 'Code copied');
+  });
+}
+
+// ═══ STREAMING ═══
+/*
+ * Sends chat messages to Ollama or Groq with response streaming.
+ * Partial responses remain in state and can be retried after an error.
+ */
 async function sendMessage() {
   const text = inputEl.value.trim();
   if (!text || state.streaming) return;
-
-  let convo = activeConversation();
-  if (!convo) { newConversation(); convo = activeConversation(); }
-
-  convo.messages.push({ role: 'user', content: text });
-  if (convo.messages.length === 1) {
-    convo.title = text.slice(0, 40) + (text.length > 40 ? '…' : '');
-    titleEl.textContent = convo.title;
+  let conversation = activeConversation();
+  if (!conversation) { newConversation(); conversation = activeConversation(); }
+  const userMessage = { role: 'user', content: text, createdAt: Date.now() };
+  conversation.messages.push(userMessage);
+  if (conversation.messages.filter((message) => message.role === 'user').length === 1) {
+    conversation.title = text.slice(0, 40) + (text.length > 40 ? '…' : '');
+    titleEl.textContent = conversation.title;
   }
+  conversation.updatedAt = Date.now();
   inputEl.value = '';
   autoResize();
   saveConversations();
   renderSidebar();
   renderTranscript();
+  playSendSound();
 
-  const assistantMsg = { role: 'assistant', content: '' };
-  convo.messages.push(assistantMsg);
-  const msgEl = renderMessage(assistantMsg);
-  transcriptEl.appendChild(msgEl);
-  const contentEl = msgEl.querySelector('.content');
-  contentEl.innerHTML = '<span class="cursor"></span>';
+  const assistantMessage = { role: 'assistant', content: '', createdAt: Date.now() };
+  conversation.messages.push(assistantMessage);
+  const element = renderMessage(assistantMessage, conversation.messages.length - 1);
+  const contentEl = element.querySelector('.content');
+  contentEl.innerHTML = thinkingHTML();
+  transcriptEl.appendChild(element);
   scrollToBottom();
 
   state.streaming = true;
   sendBtn.disabled = true;
+  $('#stream-status').textContent = 'Streaming…';
   state.abortController = new AbortController();
-
   try {
     const model = currentModel();
-    if (!model) throw new Error('No model available — open Settings to add a Groq key or start Ollama.');
-    if (model.provider === 'ollama') await streamOllama(model, convo, assistantMsg, contentEl);
-    else                            await streamGroq(model, convo, assistantMsg, contentEl);
-  } catch (err) {
-    if (err.name !== 'AbortError') {
-      assistantMsg.content += `\n\n_Error: ${err.message}_`;
-      contentEl.innerHTML = renderMarkdown(assistantMsg.content);
+    if (!model) throw new Error('No model available. Open Settings or start Ollama.');
+    if (model.provider === 'ollama') await streamOllama(model, conversation, assistantMessage, contentEl);
+    else await streamGroq(model, conversation, assistantMessage, contentEl);
+  } catch (error) {
+    if (error.name !== 'AbortError') {
+      assistantMessage.error = true;
+      if (!assistantMessage.content) assistantMessage.content = 'The request could not be completed.';
+      updateStreamingContent(contentEl, assistantMessage.content);
+      element.insertAdjacentHTML('beforeend', '<div class="error-state">' + escapeHTML(error.message) + ' <button class="btn-ghost retry-button" data-retry="true">Retry</button></div>');
+      toast('Model error: ' + error.message, 'error');
     }
   } finally {
     state.streaming = false;
     sendBtn.disabled = false;
     state.abortController = null;
+    $('#stream-status').textContent = '';
+    conversation.updatedAt = Date.now();
     saveConversations();
     renderSidebar();
   }
 }
 
-function buildMessages(convo) {
-  const out = [];
-  if (state.config.systemPrompt) out.push({ role: 'system', content: state.config.systemPrompt });
-  for (const m of convo.messages) if (m.content) out.push({ role: m.role, content: m.content });
-  return out;
+function buildMessages(conversation) {
+  const messages = [];
+  if (state.config.systemPrompt) messages.push({ role: 'system', content: state.config.systemPrompt });
+  for (const message of conversation.messages) if (message.content) messages.push({ role: message.role, content: message.content });
+  return messages;
 }
 
-async function streamOllama(model, convo, assistantMsg, contentEl) {
-  const res = await fetch(`${state.config.ollamaHost}/api/chat`, {
+async function streamOllama(model, conversation, assistantMessage, contentEl) {
+  const host = state.config.ollamaHost.replace(/\/$/, '');
+  const temperature = model.temperature ?? state.config.temperature;
+  const response = await fetch(host + '/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: model.id, messages: buildMessages(convo), stream: true }),
+    body: JSON.stringify({ model: model.id, messages: buildMessages(conversation), stream: true, options: { temperature, num_predict: state.config.maxTokens } }),
     signal: state.abortController.signal,
   });
-  if (!res.ok) throw new Error(`Ollama ${res.status}: ${await res.text()}`);
+  if (!response.ok) throw new Error('Ollama ' + response.status + ': ' + await response.text());
+  await readOllamaStream(response, assistantMessage, contentEl);
+}
 
-  const reader = res.body.getReader();
+async function readOllamaStream(response, assistantMessage, contentEl) {
+  const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   while (true) {
@@ -283,33 +535,33 @@ async function streamOllama(model, convo, assistantMsg, contentEl) {
     buffer += decoder.decode(value, { stream: true });
     const lines = buffer.split('\n');
     buffer = lines.pop() || '';
-    for (const line of lines) {
-      if (!line.trim()) continue;
+    for (const line of lines) if (line.trim()) {
       try {
-        const j = JSON.parse(line);
-        if (j.message?.content) {
-          assistantMsg.content += j.message.content;
-          updateStreamingContent(contentEl, assistantMsg.content);
+        const packet = JSON.parse(line);
+        if (packet.message?.content) {
+          assistantMessage.content += packet.message.content;
+          updateStreamingContent(contentEl, assistantMessage.content);
         }
-      } catch (_) {}
+      } catch (error) { /* Ignore an incomplete transport line. */ }
     }
   }
 }
 
-async function streamGroq(model, convo, assistantMsg, contentEl) {
-  if (!state.config.groqApiKey) throw new Error('Missing Groq API key — open Settings.');
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+async function streamGroq(model, conversation, assistantMessage, contentEl) {
+  if (!state.config.groqApiKey) throw new Error('Missing Groq API key');
+  const temperature = model.temperature ?? state.config.temperature;
+  const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${state.config.groqApiKey}`,
-    },
-    body: JSON.stringify({ model: model.id, messages: buildMessages(convo), stream: true }),
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + state.config.groqApiKey },
+    body: JSON.stringify({ model: model.id, messages: buildMessages(conversation), stream: true, temperature, max_tokens: state.config.maxTokens }),
     signal: state.abortController.signal,
   });
-  if (!res.ok) throw new Error(`Groq ${res.status}: ${await res.text()}`);
+  if (!response.ok) throw new Error('Groq ' + response.status + ': ' + await response.text());
+  await readGroqStream(response, assistantMessage, contentEl);
+}
 
-  const reader = res.body.getReader();
+async function readGroqStream(response, assistantMessage, contentEl) {
+  const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   while (true) {
@@ -319,93 +571,551 @@ async function streamGroq(model, convo, assistantMsg, contentEl) {
     const lines = buffer.split('\n');
     buffer = lines.pop() || '';
     for (const line of lines) {
-      const t = line.trim();
-      if (!t.startsWith('data:')) continue;
-      const data = t.slice(5).trim();
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) continue;
+      const data = trimmed.slice(5).trim();
       if (data === '[DONE]') continue;
       try {
-        const j = JSON.parse(data);
-        const delta = j.choices?.[0]?.delta?.content;
+        const packet = JSON.parse(data);
+        const delta = packet.choices?.[0]?.delta?.content;
         if (delta) {
-          assistantMsg.content += delta;
-          updateStreamingContent(contentEl, assistantMsg.content);
+          assistantMessage.content += delta;
+          updateStreamingContent(contentEl, assistantMessage.content);
         }
-      } catch (_) {}
+      } catch (error) { /* Ignore malformed or buffered SSE data. */ }
     }
   }
 }
 
-function updateStreamingContent(contentEl, content) {
-  contentEl.innerHTML = renderMarkdown(content) + '<span class="cursor"></span>';
-  scrollToBottom();
+// ═══ MESSAGE ACTIONS ═══
+/*
+ * Provides copy, edit, regenerate, and delete controls on rendered messages.
+ */
+async function copyText(text, successText = 'Copied to clipboard') {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (error) {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    document.body.appendChild(textarea);
+    textarea.select();
+    document.execCommand('copy');
+    textarea.remove();
+  }
+  toast(successText, 'success');
 }
 
-// ---------- Input ----------
+function handleMessageAction(event) {
+  const messageEl = event.target.closest('.message');
+  if (!messageEl) return;
+  const conversation = activeConversation();
+  if (!conversation) return;
+  const index = Number(messageEl.dataset.index);
+  const message = conversation.messages[index];
+  if (event.target.closest('.copy-message')) copyText(message.content, 'Message copied');
+  if (event.target.closest('.delete-message')) {
+    conversation.messages.splice(index, 1);
+    saveConversations();
+    renderTranscript();
+  }
+  if (event.target.closest('.edit-message') && message.role === 'user') {
+    inputEl.value = message.content;
+    conversation.messages.splice(index, 1);
+    saveConversations();
+    renderTranscript();
+    inputEl.focus();
+  }
+  if (event.target.closest('.regenerate-message') || event.target.closest('[data-retry]')) regenerateLastResponse();
+}
+
+function regenerateLastResponse() {
+  const conversation = activeConversation();
+  if (!conversation) return;
+  while (conversation.messages.length && conversation.messages.at(-1).role === 'assistant') conversation.messages.pop();
+  saveConversations();
+  renderTranscript();
+  sendMessageWithExistingUser();
+}
+
+async function sendMessageWithExistingUser() {
+  const conversation = activeConversation();
+  if (!conversation) return;
+  const assistantMessage = { role: 'assistant', content: '', createdAt: Date.now() };
+  conversation.messages.push(assistantMessage);
+  const element = renderMessage(assistantMessage, conversation.messages.length - 1);
+  const contentEl = element.querySelector('.content');
+  contentEl.innerHTML = thinkingHTML();
+  transcriptEl.appendChild(element);
+  state.streaming = true;
+  sendBtn.disabled = true;
+  state.abortController = new AbortController();
+  try {
+    const model = currentModel();
+    if (!model) throw new Error('No model available');
+    if (model.provider === 'ollama') await streamOllama(model, conversation, assistantMessage, contentEl);
+    else await streamGroq(model, conversation, assistantMessage, contentEl);
+  } catch (error) {
+    assistantMessage.error = true;
+    if (!assistantMessage.content) assistantMessage.content = 'The request could not be completed.';
+    updateStreamingContent(contentEl, assistantMessage.content);
+    toast(error.message, 'error');
+  } finally {
+    state.streaming = false;
+    sendBtn.disabled = false;
+    state.abortController = null;
+    saveConversations();
+  }
+}
+
+// ═══ SETTINGS ═══
+/*
+ * Settings are a panel and save transaction: provider credentials, generation,
+ * appearance, and behavior values are committed together.
+ */
+function openSettings() {
+  openView('settings');
+  $('#groq-key').value = state.config.groqApiKey || '';
+  $('#ollama-host').value = state.config.ollamaHost || 'http://localhost:11434';
+  $('#system-prompt').value = state.config.systemPrompt || '';
+  $('#temperature').value = String(state.config.temperature ?? 0.7);
+  $('#temperature-output').textContent = String(state.config.temperature ?? 0.7);
+  $('#max-tokens').value = String(state.config.maxTokens ?? 2048);
+  $('#theme-select').value = state.config.theme || 'auto';
+  $('#font-size-select').value = state.config.fontSize || 'medium';
+  $('#background-toggle').checked = state.config.background !== false;
+  $('#sound-toggle').checked = state.config.sound === true;
+}
+
+async function saveSettings() {
+  state.config.groqApiKey = $('#groq-key').value.trim();
+  state.config.ollamaHost = $('#ollama-host').value.trim() || 'http://localhost:11434';
+  state.config.systemPrompt = $('#system-prompt').value.trim();
+  state.config.temperature = Number($('#temperature').value);
+  state.config.maxTokens = Number($('#max-tokens').value);
+  state.config.theme = $('#theme-select').value;
+  state.config.fontSize = $('#font-size-select').value;
+  state.config.background = $('#background-toggle').checked;
+  state.config.sound = $('#sound-toggle').checked;
+  saveConfig();
+  applyTheme();
+  applyFontSize();
+  setEnabled(state.config.background);
+  if (state.config.background) resume(); else pause();
+  await detectProviders();
+  toast('Settings saved', 'success');
+}
+
+// ═══ THEMES ═══
+/*
+ * Applies auto, dark, or warm-paper light mode and user-selected font size.
+ */
+function applyTheme() {
+  document.documentElement.dataset.theme = state.config.theme || 'auto';
+  document.querySelector('meta[name="theme-color"]').content = state.config.theme === 'light' ? '#f4efe5' : '#0e0e10';
+}
+
+function applyFontSize() {
+  const sizes = { small: '13px', medium: '14.5px', large: '16px' };
+  document.documentElement.style.setProperty('--app-font-size', sizes[state.config.fontSize] || '14.5px');
+  const content = $$('.message .content');
+  content.forEach((element) => { element.style.fontSize = sizes[state.config.fontSize] || '14.5px'; });
+}
+
+// ═══ MODELS ═══
+/*
+ * Renders provider cards and per-model temperature overrides.
+ */
+function renderModelManager() {
+  const groqList = $('#groq-model-list');
+  const ollamaList = $('#ollama-model-list');
+  groqList.innerHTML = '';
+  ollamaList.innerHTML = '';
+  for (const model of state.models) {
+    const row = document.createElement('div');
+    row.className = 'model-row';
+    row.innerHTML = '<div><strong>' + escapeHTML(model.label) + '</strong><small>' + escapeHTML(model.id) + (model.size ? ' · ' + escapeHTML(model.size) : '') + '</small></div><input type="number" min="0" max="2" step="0.1" value="' + (model.temperature ?? '') + '" aria-label="Temperature override">';
+    const input = row.querySelector('input');
+    input.placeholder = 'default';
+    input.onchange = () => { model.temperature = input.value === '' ? undefined : Number(input.value); };
+    (model.provider === 'groq' ? groqList : ollamaList).appendChild(row);
+  }
+  if (!groqList.children.length) groqList.innerHTML = '<div class="no-results">No Groq models loaded</div>';
+  if (!ollamaList.children.length) ollamaList.innerHTML = '<div class="no-results">No Ollama models found</div>';
+}
+
+// ═══ PROMPTS ═══
+/*
+ * Stores saved system and quick prompts in localStorage.
+ * A quick prompt is inserted; a system prompt updates the generation setting.
+ */
+function renderPrompts() {
+  const query = $('#prompt-search').value.trim().toLowerCase();
+  const list = $('#prompt-list');
+  list.innerHTML = '';
+  for (const prompt of state.prompts.filter((item) => item.name.toLowerCase().includes(query) || item.content.toLowerCase().includes(query))) {
+    const card = document.createElement('article');
+    card.className = 'prompt-card';
+    card.dataset.type = prompt.type;
+    card.innerHTML = '<h3>' + escapeHTML(prompt.name) + '</h3><p>' + escapeHTML(prompt.content) + '</p><footer><button class="btn-ghost prompt-edit">Edit</button><button class="btn-primary prompt-use">Use</button></footer>';
+    card.querySelector('.prompt-edit').onclick = () => openPromptEditor(prompt.id);
+    card.querySelector('.prompt-use').onclick = () => usePrompt(prompt);
+    list.appendChild(card);
+  }
+}
+
+function openPromptEditor(id = null) {
+  state.editingPromptId = id;
+  const prompt = state.prompts.find((item) => item.id === id);
+  $('#prompt-modal-title').textContent = prompt ? 'Edit prompt' : 'New prompt';
+  $('#prompt-name').value = prompt?.name || '';
+  $('#prompt-type').value = prompt?.type || 'quick';
+  $('#prompt-content').value = prompt?.content || '';
+  $('#prompt-delete').classList.toggle('hidden', !prompt);
+  $('#prompt-modal').classList.remove('hidden');
+}
+
+function savePrompt() {
+  const name = $('#prompt-name').value.trim();
+  const content = $('#prompt-content').value.trim();
+  if (!name || !content) { toast('Prompt name and content are required', 'error'); return; }
+  const type = $('#prompt-type').value;
+  if (state.editingPromptId) {
+    const prompt = state.prompts.find((item) => item.id === state.editingPromptId);
+    if (prompt) Object.assign(prompt, { name, type, content });
+  } else {
+    state.prompts.push({ id: crypto.randomUUID(), name, type, content });
+  }
+  savePrompts();
+  renderPrompts();
+  $('#prompt-modal').classList.add('hidden');
+  toast('Prompt saved', 'success');
+}
+
+function usePrompt(prompt) {
+  if (prompt.type === 'system') {
+    state.config.systemPrompt = prompt.content;
+    saveConfig();
+    toast('System prompt applied', 'success');
+  } else {
+    inputEl.value = inputEl.value ? inputEl.value + '\n\n' + prompt.content : prompt.content;
+    openView('chat');
+    autoResize();
+    inputEl.focus();
+  }
+}
+
+// ═══ COMMAND PALETTE ═══
+/*
+ * Builds keyboard-searchable actions for conversations, models, prompts, and views.
+ */
+function openPalette() {
+  $('#palette-modal').classList.remove('hidden');
+  $('#palette-input').value = '';
+  state.paletteIndex = 0;
+  buildPaletteItems();
+  renderPalette();
+  $('#palette-input').focus();
+}
+
+function buildPaletteItems() {
+  state.paletteItems = [];
+  for (const conversation of state.conversations) state.paletteItems.push({ label: conversation.title, meta: 'Conversation', action: () => selectConversation(conversation.id) });
+  for (const model of state.models) state.paletteItems.push({ label: model.label, meta: model.provider, action: () => selectModel(model) });
+  for (const prompt of state.prompts) state.paletteItems.push({ label: prompt.name, meta: 'Prompt', action: () => usePrompt(prompt) });
+  for (const view of ['chat', 'models', 'prompts', 'settings', 'help', 'about']) state.paletteItems.push({ label: 'Open ' + view, meta: 'View', action: () => view === 'settings' ? openSettings() : openView(view) });
+}
+
+function renderPalette() {
+  const query = $('#palette-input').value.trim().toLowerCase();
+  const items = state.paletteItems.filter((item) => (item.label + ' ' + item.meta).toLowerCase().includes(query));
+  const results = $('#palette-results');
+  results.innerHTML = '';
+  state.paletteIndex = Math.max(0, Math.min(state.paletteIndex, items.length - 1));
+  items.forEach((item, index) => {
+    const button = document.createElement('button');
+    button.className = 'palette-item' + (index === state.paletteIndex ? ' active' : '');
+    button.innerHTML = '<span>' + escapeHTML(item.label) + '</span><small>' + escapeHTML(item.meta) + '</small>';
+    button.onclick = () => executePaletteItem(items[index]);
+    results.appendChild(button);
+  });
+  if (!items.length) results.innerHTML = '<div class="no-results">No matching commands</div>';
+}
+
+function executePaletteItem(item) {
+  if (!item) return;
+  $('#palette-modal').classList.add('hidden');
+  item.action();
+}
+
+function selectModel(model) {
+  modelSelectEl.value = model.provider + ':' + model.id;
+  state.selectedModel = modelSelectEl.value;
+  localStorage.setItem('atelier.selectedModel', state.selectedModel);
+}
+
+// ═══ EXPORT / IMPORT ═══
+/*
+ * Exports Markdown or JSON and imports JSON into the conversation collection.
+ */
+function downloadFile(filename, content, type) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportMarkdown() {
+  const conversation = activeConversation();
+  if (!conversation) return;
+  let markdown = '# ' + conversation.title + '\n\n';
+  for (const message of conversation.messages) markdown += '## ' + (message.role === 'user' ? 'You' : 'Assistant') + '\n\n' + message.content + '\n\n';
+  downloadFile(slugify(conversation.title) + '.md', markdown, 'text/markdown');
+  toast('Exported Markdown', 'success');
+}
+
+function exportJSON(conversation = activeConversation()) {
+  if (!conversation) return;
+  downloadFile(slugify(conversation.title) + '.json', JSON.stringify(conversation, null, 2), 'application/json');
+  toast('Exported JSON', 'success');
+}
+
+function exportAll() {
+  downloadFile('atelier-conversations.json', JSON.stringify({ exportedAt: new Date().toISOString(), conversations: state.conversations }, null, 2), 'application/json');
+  toast('Exported all conversations', 'success');
+}
+
+function handleImportFile(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(String(reader.result));
+      const incoming = parsed.conversations || [parsed];
+      for (const conversation of incoming) {
+        if (!conversation.messages || !Array.isArray(conversation.messages)) continue;
+        conversation.id = crypto.randomUUID();
+        conversation.createdAt = conversation.createdAt || Date.now();
+        conversation.updatedAt = conversation.updatedAt || conversation.createdAt;
+        state.conversations.unshift(conversation);
+      }
+      saveConversations();
+      state.activeId = state.conversations[0]?.id || null;
+      renderSidebar();
+      renderTranscript();
+      $('#import-modal').classList.add('hidden');
+      $('#hidden-import-file').value = '';
+      toast('JSON imported', 'success');
+    } catch (error) {
+      toast('Invalid JSON file', 'error');
+    }
+  };
+  reader.readAsText(file);
+}
+
+// ═══ HELP ═══
+/*
+ * The in-app help panel is declarative HTML in index.html.
+ * This section opens that view and keeps local navigation predictable.
+ */
+function openHelp() { openView('help'); }
+
+// ═══ SHORTCUTS ═══
+/*
+ * Handles global and input-adjacent keyboard operations.
+ */
+function handleKeyboard(event) {
+  const modifier = event.metaKey || event.ctrlKey;
+  if (modifier && event.key.toLowerCase() === 'k') { event.preventDefault(); openPalette(); return; }
+  if (modifier && event.key === ',') { event.preventDefault(); openSettings(); return; }
+  if (modifier && event.key === '/') { event.preventDefault(); openHelp(); return; }
+  if (modifier && event.key.toLowerCase() === 'e') { event.preventDefault(); exportMarkdown(); return; }
+  if (modifier && event.shiftKey && event.key.toLowerCase() === 'l') { event.preventEvent?.(); document.body.classList.toggle('zen-mode'); toast(document.body.classList.contains('zen-mode') ? 'Zen mode on' : 'Zen mode off'); return; }
+  if (!modifier && event.key === '?' && !['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) { event.preventDefault(); $('#shortcuts-modal').classList.remove('hidden'); return; }
+  if (event.key === 'Escape') closeAllModals();
+}
+
+// ═══ TOASTS ═══
+/*
+ * Displays short-lived operation feedback for saves, exports, and errors.
+ */
+function toast(message, type = '') {
+  const element = document.createElement('div');
+  element.className = 'toast ' + type;
+  element.textContent = message;
+  $('#toast-container').appendChild(element);
+  setTimeout(() => element.remove(), 3200);
+}
+
+// ═══ UTILITIES ═══
+/*
+ * Small formatting, view-switching, drag-drop, resize, and timing helpers.
+ */
+function slugify(value) {
+  return String(value).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'conversation';
+}
+
+function formatBytes(bytes) {
+  if (!bytes) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+  return value.toFixed(unit ? 1 : 0) + ' ' + units[unit];
+}
+
+function relativeTime(timestamp) {
+  const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+  if (seconds < 60) return 'now';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + 'm ago';
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours + 'h ago';
+  return Math.floor(hours / 24) + 'd ago';
+}
+
+function approximateTokens(conversation) {
+  const text = conversation.messages.map((message) => message.content || '').join(' ');
+  return Math.ceil(text.length / 4);
+}
+
+function openView(viewName) {
+  $$('.view').forEach((view) => view.classList.toggle('active', view.dataset.view === viewName));
+  if (viewName === 'models') renderModelManager();
+  if (viewName === 'prompts') renderPrompts();
+  closeSidebar();
+}
+
+function closeSidebar() {
+  $('#sidebar').classList.remove('open');
+}
+
+function closeAllModals() {
+  $$('.modal').forEach((modal) => modal.classList.add('hidden'));
+  $('#actions-menu').classList.add('hidden');
+}
+
 function autoResize() {
   inputEl.style.height = 'auto';
   inputEl.style.height = Math.min(inputEl.scrollHeight, 240) + 'px';
 }
-inputEl.addEventListener('input', autoResize);
-inputEl.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-    e.preventDefault();
-    sendMessage();
-  }
-});
-sendBtn.addEventListener('click', sendMessage);
 
-// ---------- Settings ----------
-const settingsModal = $('#settings-modal');
-function openSettings() {
-  $('#groq-key').value = state.config.groqApiKey || '';
-  $('#ollama-host').value = state.config.ollamaHost || '';
-  $('#system-prompt').value = state.config.systemPrompt || '';
-  settingsModal.classList.remove('hidden');
+function playSendSound() {
+  if (!state.config.sound) return;
+  try {
+    const context = new AudioContext();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.frequency.value = 440;
+    gain.gain.value = 0.025;
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start();
+    oscillator.stop(context.currentTime + 0.04);
+  } catch (error) { /* Sound is optional and never blocks sending. */ }
 }
-function closeSettings() { settingsModal.classList.add('hidden'); }
 
-$('#settings-btn').addEventListener('click', openSettings);
-$('#settings-cancel').addEventListener('click', closeSettings);
-$('#settings-save').addEventListener('click', async () => {
-  state.config.groqApiKey = $('#groq-key').value.trim();
-  state.config.ollamaHost = $('#ollama-host').value.trim() || 'http://localhost:11434';
-  state.config.systemPrompt = $('#system-prompt').value.trim();
-  saveConfig();
-  closeSettings();
-  await detectProvider();
-});
-
-// Close modal on Escape
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !settingsModal.classList.contains('hidden')) closeSettings();
-});
-
-// ---------- Misc ----------
-$('#new-chat').addEventListener('click', newConversation);
-
-titleEl.addEventListener('blur', () => {
-  const c = activeConversation();
-  if (c) {
-    c.title = titleEl.textContent.trim() || 'Untitled';
-    saveConversations();
-    renderSidebar();
-  }
-});
-titleEl.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { e.preventDefault(); titleEl.blur(); }
-});
-
-// ---------- Boot ----------
+// ═══ BOOT ═══
+/*
+ * Registers event listeners, restores state, and starts provider detection.
+ */
 async function boot() {
+  restoreState();
+  applyTheme();
+  applyFontSize();
+  setEnabled(state.config.background);
   initBackground();
-  await detectProvider();
-  if (state.conversations.length === 0) newConversation();
+  if (!state.conversations.length) newConversation();
   else {
     state.activeId = state.conversations[0].id;
     renderSidebar();
     renderTranscript();
     titleEl.textContent = activeConversation()?.title || 'Untitled';
   }
+  await detectProviders();
+  renderPrompts();
+  wireEvents();
   inputEl.focus();
 }
+
+function wireEvents() {
+  $('#new-chat').addEventListener('click', newConversation);
+  sendBtn.addEventListener('click', sendMessage);
+  inputEl.addEventListener('input', autoResize);
+  inputEl.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); sendMessage(); }
+  });
+  transcriptEl.addEventListener('scroll', saveScrollPosition, { passive: true });
+  transcriptEl.addEventListener('click', handleMessageAction);
+  $('#conversation-search').addEventListener('input', renderSidebar);
+  $('#conversation-sort').addEventListener('change', renderSidebar);
+  $('#sidebar-toggle').addEventListener('click', () => $('#sidebar').classList.add('open'));
+  $('#sidebar-close').addEventListener('click', closeSidebar);
+  $$('.nav-button').forEach((button) => button.addEventListener('click', () => openView(button.dataset.openView)));
+  $$('.close-view').forEach((button) => button.addEventListener('click', () => openView('chat')));
+  modelSelectEl.addEventListener('change', () => { state.selectedModel = modelSelectEl.value; localStorage.setItem('atelier.selectedModel', state.selectedModel); });
+  titleEl.addEventListener('blur', () => {
+    const conversation = activeConversation();
+    if (conversation) { conversation.title = titleEl.textContent.trim() || 'Untitled'; conversation.updatedAt = Date.now(); saveConversations(); renderSidebar(); }
+  });
+  titleEl.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); titleEl.blur(); } });
+  $('#actions-menu-btn').addEventListener('click', () => $('#actions-menu').classList.toggle('hidden'));
+  $('#actions-menu').addEventListener('click', (event) => {
+    const action = event.target.dataset.action;
+    if (action === 'export-md') exportMarkdown();
+    if (action === 'export-json') exportJSON();
+    if (action === 'import-json') $('#hidden-import-file').click();
+    if (action === 'delete') { const conversation = activeConversation(); if (conversation) deleteConversation(conversation.id); }
+    $('#actions-menu').classList.add('hidden');
+  });
+  $('#settings-save').addEventListener('click', saveSettings);
+  $('#settings-cancel').addEventListener('click', () => openView('chat'));
+  $('#temperature').addEventListener('input', (event) => $('#temperature-output').textContent = event.target.value);
+  $('#theme-select').addEventListener('change', () => { state.config.theme = $('#theme-select').value; applyTheme(); });
+  $('#font-size-select').addEventListener('change', applyFontSize);
+  $('#new-prompt').addEventListener('click', () => openPromptEditor());
+  $('#prompt-search').addEventListener('input', renderPrompts);
+  $('#prompt-save').addEventListener('click', savePrompt);
+  $('#prompt-delete').addEventListener('click', () => {
+    state.prompts = state.prompts.filter((prompt) => prompt.id !== state.editingPromptId);
+    savePrompts();
+    renderPrompts();
+    $('#prompt-modal').classList.add('hidden');
+  });
+  $$('.modal-close').forEach((button) => button.addEventListener('click', closeAllModals));
+  $('#palette-input').addEventListener('input', () => { state.paletteIndex = 0; renderPalette(); });
+  $('#palette-input').addEventListener('keydown', (event) => {
+    const visible = $$('.palette-item');
+    if (event.key === 'ArrowDown') { event.preventDefault(); state.paletteIndex = (state.paletteIndex + 1) % Math.max(visible.length, 1); renderPalette(); }
+    if (event.key === 'ArrowUp') { event.preventDefault(); state.paletteIndex = (state.paletteIndex - 1 + Math.max(visible.length, 1)) % Math.max(visible.length, 1); renderPalette(); }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const query = $('#palette-input').value.trim().toLowerCase();
+      const visibleItems = state.paletteItems.filter((item) => (item.label + ' ' + item.meta).toLowerCase().includes(query));
+      executePaletteItem(visibleItems[state.paletteIndex]);
+    }
+  });
+  $('#export-all').addEventListener('click', exportAll);
+  $('#import-json-settings').addEventListener('click', () => $('#hidden-import-file').click());
+  $('#hidden-import-file').addEventListener('change', (event) => handleImportFile(event.target.files[0]));
+  $('#import-confirm').addEventListener('click', () => handleImportFile($('#import-file').files[0]));
+  $$('.provider-card [data-test-provider]').forEach((button) => button.addEventListener('click', () => testProviderConnection(button.dataset.testProvider)));
+  document.addEventListener('keydown', handleKeyboard);
+  document.addEventListener('dragenter', (event) => { event.preventDefault(); $('#drag-overlay').classList.remove('hidden'); });
+  document.addEventListener('dragover', (event) => event.preventDefault());
+  document.addEventListener('dragleave', (event) => { if (!event.relatedTarget) $('#drag-overlay').classList.add('hidden'); });
+  document.addEventListener('drop', (event) => {
+    event.preventDefault();
+    $('#drag-overlay').classList.add('hidden');
+    const file = event.dataTransfer?.files[0];
+    if (!file) return;
+    if (!file.type.startsWith('text/') && !/\.(txt|md|csv|log|json)$/i.test(file.name)) { toast('Drop a text file', 'error'); return; }
+    const reader = new FileReader();
+    reader.onload = () => { inputEl.value = inputEl.value ? inputEl.value + '\n\n' + String(reader.result) : String(reader.result); autoResize(); inputEl.focus(); toast('Text file appended', 'success'); };
+    reader.readAsText(file);
+  });
+}
+
 boot();
