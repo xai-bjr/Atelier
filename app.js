@@ -954,7 +954,7 @@ function buildPaletteItems() {
   for (const conversation of state.conversations) state.paletteItems.push({ label: conversation.title, meta: 'Conversation', action: () => selectConversation(conversation.id) });
   for (const model of state.models) state.paletteItems.push({ label: model.label, meta: model.provider, action: () => selectModel(model) });
   for (const prompt of state.prompts) state.paletteItems.push({ label: prompt.name, meta: 'Prompt', action: () => usePrompt(prompt) });
-  for (const view of ['chat', 'models', 'prompts', 'settings', 'help', 'about']) state.paletteItems.push({ label: 'Open ' + view, meta: 'View', action: () => view === 'settings' ? openSettings() : openView(view) });
+  for (const view of ['chat', 'models', 'prompts', 'settings', 'help', 'privacy', 'about', 'account']) state.paletteItems.push({ label: 'Open ' + view, meta: 'View', action: () => view === 'settings' ? openSettings() : openView(view) });
 }
 
 function renderPalette() {

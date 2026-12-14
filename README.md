@@ -89,7 +89,13 @@ After saving, Atelier checks the key against Groq and loads the models available
 
 ## Privacy
 
-Conversations and settings stay in the browser's localStorage. Requests go directly to Groq or Ollama. Atelier contains no analytics, cookies, accounts, or tracking.
+Conversations, prompts, settings, and provider keys stay in the browser's localStorage. This local storage is **not encrypted by Atelier**; use a device account you trust and do not save sensitive content in a shared browser profile. Requests go directly to Groq or Ollama. Atelier contains no analytics, cookies, accounts, or tracking.
+
+Google accounts, cloud sync, encryption across devices, administrator access, and paid plans are not enabled in the current static release. See the [account security plan](docs/account-security.md) before proposing a hosted version.
+
+## About the maker
+
+Atelier is built by an independent student developer. Personal contact and location details are intentionally not published in the app.
 
 ## Repository setup
 

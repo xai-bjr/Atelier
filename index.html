@@ -53,7 +53,9 @@
         <button class="nav-button" data-open-view="prompts"><span>Prompt library</span></button>
         <button class="nav-button" data-open-view="settings"><span>Settings</span><kbd>⌘,</kbd></button>
         <button class="nav-button" data-open-view="help"><span>Help</span><kbd>⌘/</kbd></button>
+        <button class="nav-button" data-open-view="privacy"><span>Privacy</span></button>
         <button class="nav-button" data-open-view="about"><span>About</span></button>
+        <button class="nav-button" data-open-view="account"><span>Account &amp; plans</span></button>
       </footer>
     </aside>
 
@@ -149,7 +151,31 @@ ollama pull llama3.2</code></pre><p>If opened with file://, Ollama requires the 
 
       <section id="about-view" class="view panel-view" data-view="about">
         <div class="panel-header"><div><p class="eyebrow">Atelier</p><h1>About</h1></div><button class="icon-button close-view" aria-label="Close about">×</button></div>
-        <div class="panel-body about-layout"><div class="about-mark"><span></span></div><div><p class="version">Version 0.1.0</p><h2>A quiet workshop for language models</h2><p>Local-first, no-build chat for Groq and Ollama.</p><p>Released under the MIT License.</p><a class="repo-link" href="https://github.com/xai-bjr/Atelier" target="_blank" rel="noopener">View repository</a></div></div>
+        <div class="panel-body about-layout"><div class="about-mark"><span></span></div><div><p class="version">Version 0.1.0</p><h2>A quiet workshop for language models</h2><p>Local-first, no-build chat for Groq and Ollama.</p><p>Built by an independent student developer. Development may pause during exam periods.</p><p>Released under the MIT License.</p><a class="repo-link" href="https://github.com/xai-bjr/Atelier" target="_blank" rel="noopener">View repository</a></div></div>
+      </section>
+
+      <section id="privacy-view" class="view panel-view" data-view="privacy">
+        <div class="panel-header"><div><p class="eyebrow">Data practices</p><h1>Privacy</h1></div><button class="icon-button close-view" aria-label="Close privacy">×</button></div>
+        <div class="panel-body policy-content">
+          <p class="policy-updated">Effective date: December 14, 2026</p>
+          <section><h2>What Atelier stores</h2><p>This version has no account service or application server. Conversations, prompts, settings, and provider keys are stored in this browser's localStorage. Browser storage is not encrypted by Atelier; anyone with access to this browser profile may be able to read it.</p></section>
+          <section><h2>Provider requests</h2><p>When you send a message, the conversation context is sent directly from your browser to the provider you selected: Groq or the Ollama host you configured. Each provider handles that request under its own terms and privacy policy.</p></section>
+          <section><h2>Third-party resources</h2><p>The Three.js background module is loaded from unpkg when network access is available. The chat continues if that resource cannot be loaded.</p></section>
+          <section><h2>Cookies and tracking</h2><p>Atelier itself uses no analytics, advertising, tracking cookies, or account telemetry.</p></section>
+          <section><h2>Your choices</h2><p>Delete conversations from the sidebar, export data from Settings, or clear this site's browser storage to remove locally saved data. Removing browser storage also removes the locally saved provider key.</p></section>
+          <section><h2>Future accounts</h2><p>Google sign-in, cloud sync, encryption across devices, administrator access, and paid plans are not enabled in this static version. They must not be presented as available until the required server-side controls and privacy terms are deployed.</p></section>
+        </div>
+      </section>
+
+      <section id="account-view" class="view panel-view" data-view="account">
+        <div class="panel-header"><div><p class="eyebrow">Sign-in and services</p><h1>Account &amp; plans</h1></div><button class="icon-button close-view" aria-label="Close account">×</button></div>
+        <div class="panel-body account-content">
+          <div class="security-notice"><strong>Accounts are not enabled yet.</strong><p>This build runs locally and has no authentication server. Google sign-in and account creation will appear here only after a trusted identity provider and server-side configuration are set up.</p></div>
+          <section><h2>Encryption</h2><p>Local browser storage is currently unencrypted. Do not store sensitive conversations here. Cross-device encryption needs a private key-recovery design; simply encrypting with a key stored beside the data would not protect it.</p></section>
+          <section><h2>Administrator access</h2><p>There is no superuser in this static app. An administrator role must be granted and checked by a trusted server, never by a browser flag or editable localStorage value.</p></section>
+          <section><h2>Plans</h2><p>All current features are free and there is no payment processing. Paid plans are a future possibility, not an offer. Any billing would require server-verified entitlements, clear terms, and appropriate adult support before launch.</p></section>
+          <a class="repo-link" href="./docs/account-security.md">Read the account security plan</a>
+        </div>
       </section>
     </main>
   </div>
